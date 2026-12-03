@@ -1,0 +1,14 @@
+// The broker records a Converse response here only for a successful call
+// by a grant with the mean-approver role. Model text has no authority.
+@id("converse")
+permit(principal, action == Broker::Action::"Converse", resource)
+when { context.roles.contains("converse") };
+
+@id("mean_after_approval")
+permit(principal, action == Broker::Action::"Mean", resource)
+when { context.roles.contains("mean") }
+when temporal {
+    formerly within 59s Broker::Action::"Converse"::response{
+        input.scope: context.input.scope
+    }
+};

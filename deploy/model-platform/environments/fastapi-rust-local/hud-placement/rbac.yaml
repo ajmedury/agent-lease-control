@@ -1,0 +1,76 @@
+# Additional privileges for the opt-in, single-tenant local HUD controller.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: hud-placement-worker}
+rules:
+  - apiGroups: [agent-control-plane.io]
+    resources: [agentruns]
+    verbs: [get, create, patch]
+  - apiGroups: [agent-control-plane.io]
+    resources: [agentruns/status]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [pods, services, secrets]
+    verbs: [get, create, patch, delete]
+  - apiGroups: [""]
+    resources: [endpoints]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    resourceNames: [leased-worker]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [serviceaccounts/token]
+    resourceNames: [leased-worker]
+    verbs: [create]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: hud-placement-provisioner}
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, create, delete]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    verbs: [create]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    resourceNames: [hud-controller]
+    verbs: [get]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    resourceNames: [hud-placement-worker]
+    verbs: [bind]
+  - apiGroups: [agent-control-plane.io]
+    resources: [agentprofiles]
+    resourceNames: [hud-coach, hud-understanding, hud-investigation]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: hud-placement-provisioner}
+subjects:
+  - {kind: ServiceAccount, name: acp-rust-pilot, namespace: acp-rust-local}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: hud-placement-provisioner}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: hud-placement-authority, namespace: acp-rust-local}
+rules:
+  - apiGroups: [agent-control-plane.io]
+    resources: [tenantsessions]
+    verbs: [get, create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: hud-placement-authority, namespace: acp-rust-local}
+subjects:
+  - {kind: ServiceAccount, name: acp-rust-pilot, namespace: acp-rust-local}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: hud-placement-authority}

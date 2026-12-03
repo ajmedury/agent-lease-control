@@ -1,0 +1,63 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: hud-namespace-provisioning}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, DELETE]
+        resources: [namespaces]
+  matchConditions:
+    - name: hud-controller
+      expression: "request.userInfo.username == 'system:serviceaccount:acp-rust-local:acp-rust-pilot'"
+  variables:
+    - name: ns
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+  validations:
+    - expression: >-
+        variables.ns.metadata.name.matches('^default-[0-9a-f]{24}$') &&
+        variables.ns.metadata.labels['agent-control-plane.io/tenant'] == 'default' &&
+        variables.ns.metadata.labels['agent-control-plane.io/placement'] == 'hud' &&
+        variables.ns.metadata.labels['agent-control-plane.io/role'] in ['coach', 'understanding', 'investigation']
+      message: The controller may create and retire only default HUD placement namespaces.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: hud-namespace-provisioning}
+spec:
+  policyName: hud-namespace-provisioning
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: hud-binding-provisioning}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [rolebindings]
+  matchConditions:
+    - name: hud-controller
+      expression: "request.userInfo.username == 'system:serviceaccount:acp-rust-local:acp-rust-pilot'"
+  validations:
+    - expression: >-
+        request.namespace.matches('^default-[0-9a-f]{24}$') &&
+        namespaceObject.metadata.labels['agent-control-plane.io/tenant'] == 'default' &&
+        namespaceObject.metadata.labels['agent-control-plane.io/placement'] == 'hud' &&
+        object.metadata.name == 'hud-controller' &&
+        object.roleRef.kind == 'ClusterRole' && object.roleRef.name == 'hud-placement-worker' &&
+        size(object.subjects) == 1 && object.subjects[0].kind == 'ServiceAccount' &&
+        object.subjects[0].namespace == 'acp-rust-local' && object.subjects[0].name == 'acp-rust-pilot'
+      message: The local controller can bind its approved worker role only inside managed placement namespaces.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: hud-binding-provisioning}
+spec:
+  policyName: hud-binding-provisioning
+  validationActions: [Deny]

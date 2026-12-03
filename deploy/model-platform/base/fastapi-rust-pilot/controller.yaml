@@ -1,0 +1,74 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: acp-rust-pilot
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: acp-rust-pilot
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: acp-rust-pilot}
+  template:
+    metadata:
+      labels: {app: acp-rust-pilot}
+    spec:
+      serviceAccountName: acp-rust-pilot
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: lifecycle
+          image: acp-rust-lifecycle:dev
+          imagePullPolicy: Never
+          securityContext: &security
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: socket, mountPath: /run/pilot}
+            - {name: lifecycle, mountPath: /etc/pilot, readOnly: true}
+            - {name: kube, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+        - name: gateway
+          image: acp-fastapi-gateway:dev
+          imagePullPolicy: Never
+          ports: [{name: https, containerPort: 8443}]
+          readinessProbe:
+            tcpSocket: {port: 8443}
+            periodSeconds: 1
+          securityContext: *security
+          volumeMounts:
+            - {name: socket, mountPath: /run/pilot}
+            - {name: gateway, mountPath: /etc/pilot, readOnly: true}
+      volumes:
+        - name: socket
+          emptyDir: {}
+        - name: lifecycle
+          secret: {secretName: acp-rust-lifecycle}
+        - name: gateway
+          secret: {secretName: acp-fastapi-gateway}
+        - name: kube
+          projected:
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 3600}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
+              - downwardAPI:
+                  items: [{path: namespace, fieldRef: {fieldPath: metadata.namespace}}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: acp-fastapi-gateway
+spec:
+  selector: {app: acp-rust-pilot}
+  ports: [{name: https, port: 8443, targetPort: https}]

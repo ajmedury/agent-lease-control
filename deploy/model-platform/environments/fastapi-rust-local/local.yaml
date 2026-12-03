@@ -1,0 +1,149 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: acp-rust-local
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: leased-worker
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: acp-rust-pilot
+rules:
+  - apiGroups: [agent-control-plane.io]
+    resources: [agentruns]
+    verbs: [get, create, patch]
+  - apiGroups: [agent-control-plane.io]
+    resources: [agentruns/status]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [pods, services, secrets]
+    verbs: [get, create, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [endpoints]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    resourceNames: [leased-worker]
+    verbs: [get]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, create, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    resourceNames: [acp-tenant-assignment]
+    verbs: [update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: acp-rust-pilot
+subjects:
+  - kind: ServiceAccount
+    name: acp-rust-pilot
+    namespace: acp-rust-local
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: acp-rust-pilot}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: acp-rust-local-pilot
+rules:
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+  - apiGroups: [agent-control-plane.io]
+    resources: [agentprofiles]
+    resourceNames: [acp-rust-fixture]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: acp-rust-local-pilot
+subjects:
+  - kind: ServiceAccount
+    name: acp-rust-pilot
+    namespace: acp-rust-local
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: acp-rust-local-pilot}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dynamodb
+spec:
+  selector: {app: dynamodb}
+  ports: [{port: 8000, targetPort: 8000}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: dynamodb
+spec:
+  serviceName: dynamodb
+  replicas: 1
+  selector:
+    matchLabels: {app: dynamodb}
+  template:
+    metadata:
+      labels: {app: dynamodb}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+      containers:
+        - name: dynamodb
+          image: amazon/dynamodb-local:2.6.1@sha256:1856c05cc66a0e49dc1099e483ad2851477eeebe2135250ac11a1d1227db54b1
+          args: [-jar, DynamoDBLocal.jar, -sharedDb, -dbPath, /data]
+          ports: [{containerPort: 8000}]
+          readinessProbe:
+            tcpSocket: {port: 8000}
+            periodSeconds: 1
+          volumeMounts: [{name: data, mountPath: /data}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 128Mi}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: leased-worker-default-deny
+spec:
+  podSelector:
+    matchExpressions:
+      - key: agent-control-plane.io/run
+        operator: Exists
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dynamodb-ingress
+spec:
+  podSelector:
+    matchLabels: {app: dynamodb}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: acp-rust-pilot}
+      ports:
+        - {protocol: TCP, port: 8000}
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dynamic-proxy-default-deny
+spec:
+  podSelector:
+    matchLabels: {agent-control-plane.io/dynamic-proxy: "true"}
+  policyTypes: [Ingress, Egress]

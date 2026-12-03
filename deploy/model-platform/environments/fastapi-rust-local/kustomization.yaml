@@ -1,0 +1,18 @@
+namespace: acp-rust-local
+resources:
+  - ../../base/fastapi-rust-pilot
+  - ../../base/leased-pilot-crds
+  - local.yaml
+
+patches:
+  - target:
+      kind: Deployment
+      name: acp-rust-pilot
+    patch: |-
+      - op: add
+        path: /spec/template/spec/volumes/1/secret/items
+        value:
+          - {key: lifecycle.json, path: lifecycle.json}
+          - {key: internal, path: internal}
+          - {key: dynamic-broker, path: dynamic-broker}
+          - {key: validate-policy, path: validate-policy, mode: 365}

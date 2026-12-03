@@ -1,0 +1,12 @@
+{
+  "schema": "meeting-hud.finding.v1",
+  "work_id": "synthetic-friday",
+  "attempt": 1,
+  "disposition": "finding",
+  "finding": "A requested a Friday customer launch. B committed to a Friday demo and said production still needs security review.",
+  "suggested_cue": "Does Friday mean a demo or a customer launch?",
+  "citations": [
+    { "segment_id": "seg-41", "revision": 1, "text": "Can we launch for customers on Friday?" },
+    { "segment_id": "seg-42", "revision": 3, "text": "I can commit to a Friday demo. Production still needs security review." }
+  ]
+}

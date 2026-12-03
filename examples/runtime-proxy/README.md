@@ -1,0 +1,26 @@
+# Agent Runtime and Guardrail Proxy
+
+Run this example from the repository root on a Mac with OrbStack started, Docker Buildx, kind, kubectl, OpenSSL with `req -addext`, and Python 3.13. Allow time for the initial Rust image builds and for the original worker passport to expire. The gateway uses loopback port 18443. Set `PILOT_FIXTURE_PORT` to a free port if that port is occupied.
+
+```sh
+python3.13 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r pilot/gateway/requirements.txt
+./examples/runtime-proxy/run.sh
+```
+
+The runner builds the included Runtime worker and Guardrail Proxy alongside the gateway, Rust controller and Dogwood policy engine. It downloads build dependencies, container images and Calico, then creates a uniquely named kind cluster, kubeconfig, local DynamoDB table, signing keys and certificates. It deletes the cluster, kubeconfig and run-specific image tags on exit. Docker may retain build cache.
+
+1. The client reserves a worker through FastAPI. Kubernetes provides the worker identity and Rust reconciles its Pod, grant and mounted passport.
+2. The client sends a signed synthetic investigation. Runtime calls Guardrail Proxy over TLS. The proxy validates the passport and grant, evaluates policy and calls the local recording provider. The client checks the returned finding, citations and request identifiers against dispatch records.
+3. The runner exercises a permitted search, a denied search and an expired passport's successor. It verifies that the same Pod uses its renewal for one model call after the original expires. It checks that replay after Pod replacement and run revocation yields a denial with zero additional upstream dispatches.
+
+The provider and search adapter use fixtures. The example uses real Kubernetes, FastAPI, Rust, Agent Runtime and Guardrail Proxy. Booking Bot remains a separate restart and customer-isolation example.
+
+### Source revisions
+
+| Component | Revision |
+| --- | --- |
+| Control plane and integration fixtures | `2220101aa719c1003016f965790b83e15ef2b822` |
+| Agent Runtime worker | `d17d818ab0cc37bc0a6387390fbe06d65445ae6f` |
+| Guardrail Proxy and recording search adapter | `19065b19c80bd67da5683f7812f9a723e286edf5` |

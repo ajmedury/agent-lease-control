@@ -15,3 +15,7 @@ The example creates a scheduled handoff and reads it as customer A. It restarts 
 The gateway, controller and store are real. Customer sign-ins, the Kubernetes API and the venue link are local fixtures. The example runs on an internal Docker network. To test cleanup on failure, set `BOOKING_DEMO_FAIL=1` when running the command. It should exit with status 1 and report successful cleanup.
 
 [Booking client](examples/booking-bot/walk_client.py) · [Lifecycle API](docs/lifecycle-openapi.json) · [Passport API](docs/passport-openapi.json) · [Apache License 2.0](LICENSE)
+
+## Run a worker through Guardrail Proxy
+
+The [Runtime and Guardrail Proxy example](examples/runtime-proxy/README.md) creates a disposable Kubernetes cluster and sends a signed assignment through FastAPI to a leased worker. The worker presents its Pod-bound passport to the TLS proxy, which checks policy and forwards the allowed request to a recording provider. The example checks the provider’s dispatch count after renewal, Pod replacement and revocation.

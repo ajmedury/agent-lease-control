@@ -1,0 +1,310 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: agentprofiles.agent-control-plane.io
+spec:
+  group: agent-control-plane.io
+  scope: Cluster
+  names:
+    kind: AgentProfile
+    plural: agentprofiles
+    singular: agentprofile
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [image, workloadClass, inputContract, resultContract, policies, resources, port]
+              x-kubernetes-validations:
+                - rule: self == oldSelf
+                  message: Publish a new named revision to change a profile.
+              properties:
+                image:
+                  type: string
+                  maxLength: 512
+                  pattern: '^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$'
+                workloadClass:
+                  type: string
+                  enum: [service, leased-worker, batch]
+                inputContract:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                resultContract:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                allowedChildProfiles:
+                  type: array
+                  maxItems: 16
+                  x-kubernetes-list-type: set
+                  items:
+                    type: string
+                    maxLength: 63
+                    pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+                policies:
+                  type: object
+                  required: [broker, sandbox]
+                  properties:
+                    broker: &policyRef
+                      type: object
+                      required: [key, version]
+                      properties:
+                        key:
+                          type: string
+                          pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+                          maxLength: 63
+                        version:
+                          type: integer
+                          minimum: 1
+                          maximum: 9007199254740991
+                    sandbox: *policyRef
+                resources:
+                  type: object
+                  required: [limits]
+                  properties:
+                    limits: &resources
+                      type: object
+                      required: [cpu, memory]
+                      properties:
+                        cpu:
+                          type: string
+                          pattern: '^([1-9][0-9]{0,5}m|[1-9][0-9]{0,2})$'
+                        memory:
+                          type: string
+                          pattern: '^[1-9][0-9]{0,5}(Mi|Gi)$'
+                    requests: *resources
+                port:
+                  type: integer
+                  minimum: 1024
+                  maximum: 65535
+                readinessPath:
+                  type: string
+                  pattern: '^/'
+                  maxLength: 256
+                command: &argv
+                  type: array
+                  maxItems: 16
+                  items:
+                    type: string
+                    maxLength: 4096
+                args: *argv
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: agentruns.agent-control-plane.io
+spec:
+  group: agent-control-plane.io
+  scope: Namespaced
+  names:
+    kind: AgentRun
+    plural: agentruns
+    singular: agentrun
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [tenant, key, profile, profileUid, proxyId, expiresAt, active]
+              x-kubernetes-validations:
+                - rule: self.tenant == oldSelf.tenant && self.key == oldSelf.key && self.profile == oldSelf.profile && self.profileUid == oldSelf.profileUid && self.proxyId == oldSelf.proxyId && self.expiresAt == oldSelf.expiresAt && has(self.sessionUid) == has(oldSelf.sessionUid) && (!has(self.sessionUid) || self.sessionUid == oldSelf.sessionUid)
+                  message: Run identity, profile and lease are immutable.
+                - rule: has(self.hudExecution) == has(oldSelf.hudExecution)
+                  message: A HUD execution binding cannot be added or removed.
+                - rule: oldSelf.active || !self.active
+                  message: A stopped run cannot be reactivated.
+              properties:
+                tenant: &identifier
+                  type: string
+                  maxLength: 63
+                  pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+                key: *identifier
+                profile: *identifier
+                profileUid: &uid
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                proxyId: *uid
+                hudExecution:
+                  type: object
+                  required: [tenant, session_uid, epoch, role, generation, execution_id, parent_execution_id]
+                  x-kubernetes-validations:
+                    - rule: >-
+                        self.tenant == oldSelf.tenant && self.session_uid == oldSelf.session_uid &&
+                        self.epoch == oldSelf.epoch && self.role == oldSelf.role &&
+                        self.generation == oldSelf.generation && self.execution_id == oldSelf.execution_id &&
+                        has(self.parent_execution_id) == has(oldSelf.parent_execution_id) &&
+                        (!has(self.parent_execution_id) || self.parent_execution_id == oldSelf.parent_execution_id)
+                      message: The HUD execution binding is immutable.
+                  properties:
+                    tenant: *identifier
+                    session_uid: *uid
+                    epoch: {type: string, format: uuid}
+                    role: {type: string, enum: [coach, understanding, investigation]}
+                    generation: {type: integer, minimum: 1}
+                    execution_id: {type: string, format: uuid}
+                    parent_execution_id: {type: string, format: uuid, nullable: true}
+                sessionUid: *uid
+                expiresAt:
+                  type: string
+                  format: date-time
+                active:
+                  type: boolean
+            status:
+              type: object
+              properties:
+                observedGeneration:
+                  type: integer
+                  format: int64
+                phase:
+                  type: string
+                  enum: [pending, ready, terminating, terminated, expired]
+                reason:
+                  type: string
+                  maxLength: 64
+                podUid:
+                  type: string
+                  nullable: true
+                  maxLength: 128
+                updatedAt:
+                  type: string
+                  format: date-time
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: tenantsessions.agent-control-plane.io
+spec:
+  group: agent-control-plane.io
+  scope: Namespaced
+  names:
+    kind: TenantSession
+    plural: tenantsessions
+    singular: tenantsession
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [tenant, proxyKey, brokerPolicy, expiresAt, profiles]
+              x-kubernetes-validations:
+                - rule: self == oldSelf
+                  message: Publish a new TenantSession to change the session contract.
+              properties:
+                tenant:
+                  type: string
+                  maxLength: 63
+                  pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+                proxyKey:
+                  type: string
+                  maxLength: 63
+                  pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+                brokerPolicy:
+                  type: object
+                  required: [key, version]
+                  properties:
+                    key:
+                      type: string
+                      maxLength: 63
+                      pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+                    version:
+                      type: integer
+                      minimum: 1
+                      maximum: 9007199254740991
+                expiresAt:
+                  type: string
+                  format: date-time
+                profiles:
+                  type: array
+                  minItems: 1
+                  maxItems: 16
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [name]
+                  items:
+                    type: object
+                    required: [name, uid]
+                    properties:
+                      name:
+                        type: string
+                        maxLength: 63
+                        pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+                      uid:
+                        type: string
+                        minLength: 1
+                        maxLength: 128
+            status:
+              type: object
+              properties:
+                writeIntent:
+                  type: object
+                  required: [key, runId, grantId, baseVersion]
+                  properties:
+                    key:
+                      type: string
+                      maxLength: 63
+                    runId:
+                      type: string
+                      maxLength: 36
+                    grantId:
+                      type: string
+                      maxLength: 36
+                    baseVersion:
+                      type: string
+                      maxLength: 128
+                runFences:
+                  type: object
+                  additionalProperties:
+                    type: string
+                    maxLength: 36
+                receipts:
+                  type: object
+                  maxProperties: 16
+                  additionalProperties:
+                    type: object
+                    required: [value, podUid]
+                    properties:
+                      podUid:
+                        type: string
+                        maxLength: 128
+                      value:
+                        type: object
+                        required: [sha256]
+                        properties:
+                          sha256:
+                            type: string
+                            pattern: '^[a-f0-9]{64}$'
+                          artifact_base64:
+                            type: string
+                            maxLength: 21848
+                workspaces:
+                  type: object
+                  maxProperties: 16
+                  additionalProperties:
+                    type: object
+                    maxProperties: 8
+                    additionalProperties:
+                      type: string
+                      maxLength: 1368

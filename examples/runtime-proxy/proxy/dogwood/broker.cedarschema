@@ -1,0 +1,19 @@
+namespace Broker {
+    entity Agent;
+    entity Model;
+    entity Interpreter;
+
+    type Input = { scope: String };
+
+    action "Converse" appliesTo {
+        principal: [Agent],
+        resource: [Model],
+        context: { input: Input, roles: Set<String>, argumentCount: Long }
+    };
+
+    action "Mean" appliesTo {
+        principal: [Agent],
+        resource: [Interpreter],
+        context: { input: Input, roles: Set<String>, argumentCount: Long }
+    };
+}
