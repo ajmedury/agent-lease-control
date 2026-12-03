@@ -1,0 +1,12 @@
+
+FROM gateway AS booking-demo
+USER root
+RUN mkdir -m 0755 /app/fixture
+COPY --from=rust-build /build/target/release/acp-pilot-lifecycle /usr/local/bin/
+COPY --chmod=0444 test/fastapi-rust/config.py test/fastapi-rust/fixture.py \
+    test/fastapi-rust/smoke.py test/fastapi-rust/booking_slice.py /app/fixture/
+COPY --chmod=0444 examples/booking-bot/rehearse.py examples/booking-bot/walk_client.py /app/
+ENV PYTHONPATH=/app:/app/fixture PYTHONUNBUFFERED=1
+USER 1000:1000
+RUN python -B -c "import rehearse"
+ENTRYPOINT ["python", "/app/rehearse.py"]

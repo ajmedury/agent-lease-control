@@ -1,0 +1,9 @@
+permit(
+    principal == Broker::Agent::"acme/a",
+    action == Broker::Action::"chat",
+    resource == Broker::Model::"synthetic-model"
+) when {
+    context.argumentCount == 1 &&
+    context.modelAlias == "synthetic-model" &&
+    context.maxTokens <= 128
+};

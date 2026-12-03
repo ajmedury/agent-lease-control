@@ -1,0 +1,31 @@
+[package]
+name = "acp-pilot-lifecycle"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+axum = "0.8"
+base64 = "0.22"
+sha2 = "0.10"
+ring = "0.17"
+hmac = "0.13"
+sha2-new = { package = "sha2", version = "0.11" }
+subtle = "2"
+aws-sdk-dynamodb = "1"
+chrono = { version = "0.4", features = ["serde"] }
+k8s-openapi = { version = "0.24", features = ["v1_30"] }
+kube = { version = "0.99", default-features = false, features = ["client", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "io-util", "sync"] }
+url = "2"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client","http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+uuid = { version = "1", features = ["serde", "v4"] }
+
+[dev-dependencies]
+http = "1"
+tower = { version = "0.5", features = ["util"] }

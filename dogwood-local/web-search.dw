@@ -1,0 +1,4 @@
+permit(principal == Broker::Agent::"acme/allowed",
+       action == Broker::Action::"web_search",
+       resource == Broker::WebSearchQuery::"agentcore-web-search-overview")
+when { context.queryId == "agentcore-web-search-overview" && context.maxResults <= 3 };

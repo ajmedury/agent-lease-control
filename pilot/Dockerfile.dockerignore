@@ -1,0 +1,17 @@
+**
+!pilot/
+!pilot/lifecycle/
+!pilot/lifecycle/Cargo.toml
+!pilot/lifecycle/Cargo.lock
+!pilot/lifecycle/src/
+!pilot/lifecycle/src/**
+!pilot/gateway/
+!pilot/gateway/*.py
+!pilot/gateway/requirements.txt
+!dogwood-local/
+!dogwood-local/Cargo.toml
+!dogwood-local/Cargo.lock
+!dogwood-local/*.cedarschema
+!dogwood-local/*.dw
+!dogwood-local/src/
+!dogwood-local/src/**

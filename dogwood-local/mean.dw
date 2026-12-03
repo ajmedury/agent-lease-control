@@ -1,0 +1,1 @@
+permit(principal == Broker::Agent::"acme/a", action == Broker::Action::"mean", resource == Broker::Tool::"mean") when { context.argumentCount > 0 };

@@ -1,0 +1,24 @@
+namespace Broker {
+    entity Agent;
+    entity Tool;
+    entity Model;
+    entity WebSearchQuery;
+
+    action "web_search" appliesTo {
+        principal: Agent,
+        resource: WebSearchQuery,
+        context: { queryId: String, maxResults: Long }
+    };
+
+    action "mean" appliesTo {
+        principal: Agent,
+        resource: Tool,
+        context: { argumentCount: Long }
+    };
+
+    action "chat" appliesTo {
+        principal: Agent,
+        resource: Model,
+        context: { argumentCount: Long, modelAlias: String, maxTokens: Long }
+    };
+}
