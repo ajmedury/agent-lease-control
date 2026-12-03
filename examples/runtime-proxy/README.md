@@ -3,7 +3,12 @@
 Run this example from the repository root on a Mac with OrbStack started, Docker Buildx, kind, kubectl, OpenSSL with `req -addext`, and Python 3.13. Allow time for the initial Rust image builds and for the original worker passport to expire. The gateway uses loopback port 18443. Set `PILOT_FIXTURE_PORT` to a free port if that port is occupied.
 
 ```sh
-python3.13 -m venv .venv
+# On a Mac with Homebrew, install missing prerequisites and launch OrbStack.
+brew install --cask orbstack
+open -a OrbStack
+brew install python@3.13 kind kubectl openssl@3
+export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+"$(brew --prefix python@3.13)/bin/python3.13" -m venv .venv
 . .venv/bin/activate
 python -m pip install -r pilot/gateway/requirements.txt
 ./examples/runtime-proxy/run.sh
@@ -24,3 +29,5 @@ The provider and search adapter use fixtures. The example uses real Kubernetes, 
 | Control plane and integration fixtures | `2220101aa719c1003016f965790b83e15ef2b822` |
 | Agent Runtime worker | `d17d818ab0cc37bc0a6387390fbe06d65445ae6f` |
 | Guardrail Proxy and recording search adapter | `19065b19c80bd67da5683f7812f9a723e286edf5` |
+
+Both demos passed from a fresh Apple Silicon checkout at `dcdd46e` using Python 3.13.18 and kind 0.31.0. Homebrew may install newer patch or tool versions. Docker reused cached layers during that run.

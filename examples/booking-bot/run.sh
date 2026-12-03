@@ -7,9 +7,11 @@ dynamo=amazon/dynamodb-local:2.6.1@sha256:1856c05cc66a0e49dc1099e483ad2851477eee
 for tool in docker mktemp tar; do
   command -v "$tool" >/dev/null || { echo "Missing prerequisite: $tool" >&2; exit 2; }
 done
-docker=(docker --context orbstack)
+source "$root/examples/docker-preflight.sh"
+context=${DOCKER_CONTEXT:-orbstack}
+check_docker "$context" || exit 2
+docker=(docker --context "$context")
 "${docker[@]}" buildx version >/dev/null || { echo "Install Docker Buildx." >&2; exit 2; }
-"${docker[@]}" info >/dev/null || { echo "Start OrbStack and enable its Docker context." >&2; exit 2; }
 
 umask 077
 work=$(mktemp -d)
@@ -52,11 +54,13 @@ cleanup() {
   fi
   rm -rf -- "$work" || failed=1
   [[ ! -e $work ]] || failed=1
+  local demo=PASS cleanup_result=PASS
+  (( status == 0 )) || demo=FAIL
   if (( failed )); then
-    printf 'Cleanup: FAIL (%s)\n' "$run" >&2
-    exit 1
+    cleanup_result=FAIL
+    (( status != 0 )) || status=1
   fi
-  printf 'Cleanup: PASS (%s)\n' "$run"
+  printf '%s: Demo %s · Cleanup %s\n' "$run" "$demo" "$cleanup_result"
   exit "$status"
 }
 trap cleanup EXIT

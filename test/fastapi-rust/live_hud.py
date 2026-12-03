@@ -153,7 +153,7 @@ def verify(directory, kube, port_forward, diagnose, *, bedrock=None):
             assert actual == expected, (
                 f"search POST/adapter entry/model attempt delta {actual}, expected {expected}"
             )
-            return actual
+            return f"search POSTs={actual[0]}, adapter entries={actual[1]}, model attempts={actual[2]}"
 
         def deliver(packet, signed_bytes):
             response = api.post(
@@ -247,7 +247,7 @@ def verify(directory, kube, port_forward, diagnose, *, bedrock=None):
                 assert op == "web_search" and status == broker_status
                 if broker_status == "403":
                     assert any(f"search_request_id={trace} " in line for line in logs(pod))
-            print(f"HUD {name}: HTTP {reply.status_code}, counters {delta(before, expected)}", flush=True)
+            print(f"PASS {name}: expected HTTP {reply.status_code}, counters {delta(before, expected)}", flush=True)
 
         def direct_tests(client, token, claims, label):
             before = counts()
@@ -273,7 +273,7 @@ def verify(directory, kube, port_forward, diagnose, *, bedrock=None):
                 )
                 assert (operation, trace, "403") in decisions()
             print(
-                f"HUD {label}: two correlated unexpired-passport 403s, counters {delta(before, (1, 0, 0))}",
+                f"PASS {label}: two expected correlated unexpired-passport 403s, counters {delta(before, (1, 0, 0))}",
                 flush=True,
             )
 
@@ -377,7 +377,9 @@ def verify(directory, kube, port_forward, diagnose, *, bedrock=None):
 
         wait_for(renewed, 180)
         print(f"HUD observed renewed mount {first['exp'] - time.time():.2f}s before initial expiry", flush=True)
-        time.sleep(max(0, first["exp"] + 0.05 - time.time()))
+        remaining = max(0, first["exp"] + 0.05 - time.time())
+        print(f"Waiting {remaining:.1f}s for the original passport to expire.", flush=True)
+        time.sleep(remaining)
         retained, old = model_with_mounted_passport(11)
         assert (
             retained != first_token and old["pod_uid"] == first["pod_uid"] and old["grant_id"] == first["grant_id"]
@@ -410,8 +412,7 @@ def verify(directory, kube, port_forward, diagnose, *, bedrock=None):
                     },
                 )
                 assert reply.status_code == expected
-            delta(before, (3, 0, 0))
-            print("HUD malformed direct requests: HTTP 401/422/422, counters +3/+0/+0", flush=True)
+            print(f"PASS malformed requests: expected HTTP 401/422/422; {delta(before, (3, 0, 0))}", flush=True)
             kube("delete", "pod/" + pod, "--grace-period=1", "--timeout=45s")
             direct_tests(client, retained, old, "replaced Pod")
             wait_for(ready, 140)
