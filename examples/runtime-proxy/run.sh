@@ -4,7 +4,7 @@ cd "$(dirname "$0")/../.."
 export DOCKER_CONTEXT=${DOCKER_CONTEXT:-orbstack}
 source examples/docker-preflight.sh
 kind_bin=${KIND_BIN:-kind}
-calico_timeout=${CALICO_ROLLOUT_TIMEOUT_SECONDS-600}
+calico_timeout=${CALICO_ROLLOUT_TIMEOUT_SECONDS-900}
 failed=0
 if ! [[ $calico_timeout =~ ^[1-9][0-9]{0,3}$ ]] || (( calico_timeout > 3600 )); then
   echo 'CALICO_ROLLOUT_TIMEOUT_SECONDS must be a whole number from 1 to 3600.' >&2
@@ -57,17 +57,25 @@ workload_images=()
 networking_ready=0
 
 networking_diagnostics() {
+  local events
   local kube=(kubectl --context "$PILOT_KUBE_CONTEXT" --request-timeout=4s -n kube-system)
   printf '\nKubernetes networking diagnostics (kube-system)\n' >&2
   "${kube[@]}" get pods --chunk-size=0 -l 'k8s-app in (calico-node,calico-kube-controllers,kube-dns)' \
     -o 'custom-columns=POD:.metadata.name,PHASE:.status.phase,READY:.status.containerStatuses[*].ready,INIT_WAITING:.status.initContainerStatuses[*].state.waiting.reason,WAITING:.status.containerStatuses[*].state.waiting.reason' >&2 ||
     echo 'Could not read networking Pod status.' >&2
-  echo 'Recent Calico and CoreDNS events (including image pulls):' >&2
-  if ! "${kube[@]}" get events --chunk-size=0 --field-selector involvedObject.kind=Pod \
-    --sort-by=.metadata.creationTimestamp \
-    -o 'custom-columns=TIME:.metadata.creationTimestamp,TYPE:.type,REASON:.reason,POD:.involvedObject.name,MESSAGE:.message' |
-    awk 'NR == 1 || $4 ~ /^(calico-node-|calico-kube-controllers-|coredns-)/' |
-    tail -n 16 >&2; then
+  if events=$("${kube[@]}" get events --chunk-size=0 --field-selector involvedObject.kind=Pod \
+    --sort-by=.metadata.creationTimestamp --no-headers \
+    -o 'custom-columns=TIME:.metadata.creationTimestamp,TYPE:.type,REASON:.reason,POD:.involvedObject.name,MESSAGE:.message'); then
+    echo 'Recent Calico and CoreDNS image-pull events:' >&2
+    printf '%s\n' "$events" |
+      awk '$4 ~ /^(calico-node-|calico-kube-controllers-|coredns-)/ &&
+           ($3 ~ /^(Pulling|Pulled)$/ || ($3 ~ /^(Failed|BackOff)$/ && tolower($0) ~ /image/))' |
+      tail -n 10 >&2
+    echo 'Recent Calico and CoreDNS readiness warnings:' >&2
+    printf '%s\n' "$events" |
+      awk '$4 ~ /^(calico-node-|calico-kube-controllers-|coredns-)/ && $2 == "Warning"' |
+      tail -n 6 >&2
+  else
     echo 'Could not read networking events.' >&2
   fi
 }
