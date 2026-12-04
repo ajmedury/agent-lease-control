@@ -54,6 +54,14 @@ for checking registry connectivity from OrbStack. If the images were pulled
 and the containers remain unready, check the readiness events for the
 networking error. Retry after addressing the reported cause.
 
+Keep the Mac awake during the run. If startup logs show Kubernetes watch
+disconnects or a canceled image pull after the Mac sleeps, retry while
+preventing idle sleep for the duration of the command:
+
+```sh
+caffeinate -i ./examples/runtime-proxy/run.sh
+```
+
 ### Source revisions
 
 | Component | Revision |
