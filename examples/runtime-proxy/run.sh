@@ -4,7 +4,12 @@ cd "$(dirname "$0")/../.."
 export DOCKER_CONTEXT=${DOCKER_CONTEXT:-orbstack}
 source examples/docker-preflight.sh
 kind_bin=${KIND_BIN:-kind}
+calico_timeout=${CALICO_ROLLOUT_TIMEOUT_SECONDS-600}
 failed=0
+if ! [[ $calico_timeout =~ ^[1-9][0-9]{0,3}$ ]] || (( calico_timeout > 3600 )); then
+  echo 'CALICO_ROLLOUT_TIMEOUT_SECONDS must be a whole number from 1 to 3600.' >&2
+  failed=1
+fi
 missing() {
   if ! command -v "$1" >/dev/null; then
     printf 'Missing prerequisite: %s. %s\n' "$1" "$2" >&2
@@ -49,14 +54,46 @@ cluster="acp-rust-$(basename "$dir" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-
 export KUBECONFIG="$dir/kubeconfig"
 export PILOT_KUBE_CONTEXT="kind-$cluster"
 workload_images=()
+networking_ready=0
+
+networking_diagnostics() {
+  local kube=(kubectl --context "$PILOT_KUBE_CONTEXT" --request-timeout=4s -n kube-system)
+  printf '\nKubernetes networking diagnostics (kube-system)\n' >&2
+  "${kube[@]}" get pods --chunk-size=0 -l 'k8s-app in (calico-node,calico-kube-controllers,kube-dns)' \
+    -o 'custom-columns=POD:.metadata.name,PHASE:.status.phase,READY:.status.containerStatuses[*].ready,INIT_WAITING:.status.initContainerStatuses[*].state.waiting.reason,WAITING:.status.containerStatuses[*].state.waiting.reason' >&2 ||
+    echo 'Could not read networking Pod status.' >&2
+  echo 'Recent Calico and CoreDNS events (including image pulls):' >&2
+  if ! "${kube[@]}" get events --chunk-size=0 --field-selector involvedObject.kind=Pod \
+    --sort-by=.metadata.creationTimestamp \
+    -o 'custom-columns=TIME:.metadata.creationTimestamp,TYPE:.type,REASON:.reason,POD:.involvedObject.name,MESSAGE:.message' |
+    awk 'NR == 1 || $4 ~ /^(calico-node-|calico-kube-controllers-|coredns-)/' |
+    tail -n 16 >&2; then
+    echo 'Could not read networking events.' >&2
+  fi
+}
+
+wait_for_networking() {
+  local target=$1 timeout=$2 started=$SECONDS status
+  printf 'Waiting for %s in kube-system (timeout %ss).\n' "$target" "$timeout"
+  if kubectl --context "$PILOT_KUBE_CONTEXT" -n kube-system rollout status "$target" --timeout="${timeout}s"; then
+    printf '%s ready after %ss.\n' "$target" "$((SECONDS - started))"
+  else
+    status=$?
+    printf '%s failed after %ss (timeout %ss, exit %s).\n' "$target" "$((SECONDS - started))" "$timeout" "$status" >&2
+    return "$status"
+  fi
+}
+
 cleanup() {
-  local status=$? nodes volume
+  local status=$? nodes volume cleanup_failed=0
   local node_volumes=()
   if docker inspect "$cluster-control-plane" >/dev/null 2>&1; then
     while IFS= read -r volume; do
       [[ -z $volume ]] || node_volumes+=("$volume")
     done < <(docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}' "$cluster-control-plane")
-    if (( status != 0 )); then
+    if (( status != 0 && networking_ready == 0 )); then
+      networking_diagnostics
+    elif (( status != 0 )); then
       # Capture only typed metadata. Pod logs, object bodies, messages and Secrets can carry workload data.
       kubectl --context "$PILOT_KUBE_CONTEXT" --request-timeout=4s -n acp-rust-local get pods \
         -o 'custom-columns=NAME:.metadata.name,UID:.metadata.uid,READY:.status.containerStatuses[*].ready,REASON:.status.containerStatuses[*].state.waiting.reason' >&2 || true
@@ -66,26 +103,29 @@ cleanup() {
         --field-selector type=Warning -o 'custom-columns=OBJECT:.involvedObject.name,REASON:.reason' >&2 || true
     fi
   fi
-  "$kind_bin" delete cluster --name "$cluster" --kubeconfig "$KUBECONFIG" || status=1
+  "$kind_bin" delete cluster --name "$cluster" --kubeconfig "$KUBECONFIG" || cleanup_failed=1
   if (( ${#node_volumes[@]} )); then
     for volume in "${node_volumes[@]}"; do
       if docker volume inspect "$volume" >/dev/null 2>&1; then
         printf 'Disposable kind backing volume still present: %s\n' "$volume" >&2
-        status=1
+        cleanup_failed=1
       fi
     done
   fi
   if (( ${#workload_images[@]} )); then
-    docker image rm "${workload_images[@]}" >/dev/null || status=1
+    docker image rm "${workload_images[@]}" >/dev/null || cleanup_failed=1
   fi
-  rm -rf -- "$dir" || status=1
-    if nodes=$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$cluster") &&
-       [[ -z $nodes && ! -e $KUBECONFIG ]]; then
-      printf 'Cleanup verified: no kind node for %s and no kubeconfig at %s\n' "$cluster" "$KUBECONFIG"
-    else
-      printf 'Cleanup verification failed for %s (%s)\n' "$cluster" "$KUBECONFIG" >&2
-      status=1
-    fi
+  rm -rf -- "$dir" || cleanup_failed=1
+  if nodes=$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$cluster") &&
+     [[ -z $nodes && ! -e $KUBECONFIG ]]; then
+    printf 'Cleanup verified: no kind node for %s and no kubeconfig at %s\n' "$cluster" "$KUBECONFIG"
+  else
+    printf 'Cleanup verification failed for %s (%s)\n' "$cluster" "$KUBECONFIG" >&2
+    cleanup_failed=1
+  fi
+  if (( status == 0 && cleanup_failed != 0 )); then
+    status=1
+  fi
   exit "$status"
 }
 trap cleanup EXIT
@@ -100,8 +140,9 @@ networking:
 YAML
 "$kind_bin" create cluster --name "$cluster" --kubeconfig "$KUBECONFIG" --config "$dir/kind.yaml"
 kubectl --context "$PILOT_KUBE_CONTEXT" apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.30.3/manifests/calico.yaml
-kubectl --context "$PILOT_KUBE_CONTEXT" -n kube-system rollout status daemonset/calico-node --timeout=240s
-kubectl --context "$PILOT_KUBE_CONTEXT" -n kube-system rollout status deployment/coredns --timeout=120s
+wait_for_networking daemonset/calico-node "$calico_timeout"
+wait_for_networking deployment/coredns 120
+networking_ready=1
 build_image() {
   local target=$1 image=$2
   shift 2

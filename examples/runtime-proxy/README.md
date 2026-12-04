@@ -32,6 +32,27 @@ long it will wait for the original passport to expire before checking renewal.
 
 The provider and search adapter use fixtures. The example uses real Kubernetes, FastAPI, Rust, Agent Runtime and Guardrail Proxy. Booking Bot remains a separate restart and customer-isolation example.
 
+### Slow cluster networking startup
+
+A fresh kind node downloads Calico images before its network is ready. The
+runner gives the `calico-node` DaemonSet **600 seconds (10 minutes)** from
+the start of its rollout wait. It then waits up to 120 seconds for CoreDNS.
+On a slow connection, give the Calico rollout more time:
+
+```sh
+CALICO_ROLLOUT_TIMEOUT_SECONDS=900 ./examples/runtime-proxy/run.sh
+```
+
+The override accepts whole seconds from 1 to 3600. The runner prints the
+target, effective timeout and elapsed rollout time. If networking fails,
+it prints Calico and CoreDNS Pod readiness, init and regular container
+waiting reasons, and recent `kube-system` events before deleting the cluster.
+`Pulling` without a later `Pulled` event for the same image suggests the
+download was still in progress. `ErrImagePull` or `ImagePullBackOff` calls
+for checking registry connectivity from OrbStack. If the images were pulled
+and the containers remain unready, check the readiness events for the
+networking error. Retry after addressing the reported cause.
+
 ### Source revisions
 
 | Component | Revision |
