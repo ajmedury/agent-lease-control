@@ -5,19 +5,30 @@ export DOCKER_CONTEXT=${DOCKER_CONTEXT:-orbstack}
 source examples/docker-preflight.sh
 kind_bin=${KIND_BIN:-kind}
 failed=0
-for tool in docker "$kind_bin" kubectl openssl python; do
-  command -v "$tool" >/dev/null || { echo "Missing prerequisite: $tool" >&2; failed=1; }
-done
+missing() {
+  if ! command -v "$1" >/dev/null; then
+    printf 'Missing prerequisite: %s. %s\n' "$1" "$2" >&2
+    failed=1
+  fi
+}
+missing docker 'Start OrbStack and enable its Docker CLI tools.'
+missing "$kind_bin" 'Install kind, for example with brew install kind.'
+missing kubectl 'Install kubectl, for example with brew install kubectl.'
+missing openssl 'Install openssl@3 and put its bin directory on PATH.'
+missing python 'Activate the Python 3.13 virtual environment from the README.'
 if command -v docker >/dev/null; then
   check_docker "$DOCKER_CONTEXT" || failed=1
-  docker buildx version >/dev/null || { echo "Install Docker Buildx." >&2; failed=1; }
+  docker --context "$DOCKER_CONTEXT" buildx version >/dev/null 2>&1 || { echo "Docker Buildx is unavailable. Install the Buildx plugin and check docker buildx version." >&2; failed=1; }
 fi
 if command -v openssl >/dev/null; then
   help=$(openssl req -help 2>&1) || true
-  [[ $help == *-addext* ]] || { echo "OpenSSL req must support -addext." >&2; failed=1; }
+  [[ $help == *-addext* ]] || { echo "OpenSSL req must support -addext. Put Homebrew openssl@3/bin ahead of macOS OpenSSL on PATH." >&2; failed=1; }
 fi
 if command -v python >/dev/null; then
-  python -c 'import httpx, cryptography' || { echo "Activate the demo virtual environment." >&2; failed=1; }
+  python -c 'import sys; sys.exit(sys.version_info[:2] != (3, 13))' ||
+    { echo "Activate a Python 3.13 virtual environment." >&2; failed=1; }
+  python -c 'import httpx, cryptography' 2>/dev/null ||
+    { echo "Install dependencies in the active environment with python -m pip install -r pilot/gateway/requirements.txt." >&2; failed=1; }
   python - "${PILOT_FIXTURE_PORT:-18443}" <<'PYPORT' || failed=1
 import socket
 import sys

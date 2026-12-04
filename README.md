@@ -4,15 +4,20 @@ A Kubernetes control plane for workers with time-limited access. FastAPI authent
 
 ## Run the Booking Bot example
 
-On a Mac with OrbStack running and Docker Buildx installed, run this command from the repository root.
+On a Mac with Homebrew, install OrbStack if it is missing with
+`brew install --cask orbstack` and start it with `open -a OrbStack`.
+Wait for `docker --context orbstack info` to succeed and verify
+`docker --context orbstack buildx version`. If the Docker CLI is missing,
+enable OrbStack’s CLI tools. If Buildx is missing, install its CLI plugin.
+Run the example from the repository root.
 
 ```sh
 ./examples/booking-bot/run.sh
 ```
 
-The example creates a scheduled handoff and reads it as customer A. It restarts FastAPI and Rust against the same DynamoDB Local store, verifies that A still sees exactly one handoff with the original ID, and checks that customer B receives HTTP 404. The final line reports cleanup. The first run downloads public dependencies and compiles Rust.
+The example creates a scheduled handoff and reads it as customer A. It restarts FastAPI and Rust against the same DynamoDB Local store, verifies that A still sees exactly one handoff with the original ID, and checks that customer B receives HTTP 404. The last line ends with `Demo PASS · Cleanup PASS` on success. The first run downloads public dependencies and compiles Rust.
 
-The gateway, controller and store are real. Customer sign-ins, the Kubernetes API and the venue link are local fixtures. The example runs on an internal Docker network. To test cleanup on failure, set `BOOKING_DEMO_FAIL=1` when running the command. It should exit with status 1 and report successful cleanup.
+The gateway, controller and store are real. Customer sign-ins, the Kubernetes API and the venue link are local fixtures. The example runs on an internal Docker network. To test cleanup on failure, set `BOOKING_DEMO_FAIL=1` when running the command. It should exit with status 1 and end with `Demo FAIL · Cleanup PASS`.
 
 [Booking client](examples/booking-bot/walk_client.py) · [Lifecycle API](docs/lifecycle-openapi.json) · [Passport API](docs/passport-openapi.json) · [Apache License 2.0](LICENSE)
 

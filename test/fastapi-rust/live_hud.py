@@ -247,7 +247,11 @@ def verify(directory, kube, port_forward, diagnose, *, bedrock=None):
                 assert op == "web_search" and status == broker_status
                 if broker_status == "403":
                     assert any(f"search_request_id={trace} " in line for line in logs(pod))
-            print(f"PASS {name}: expected HTTP {reply.status_code}, counters {delta(before, expected)}", flush=True)
+            broker_result = f", broker HTTP {broker_status}" if broker_status else ""
+            print(
+                f"PASS {name}: assignment HTTP {reply.status_code}{broker_result}; {delta(before, expected)}",
+                flush=True,
+            )
 
         def direct_tests(client, token, claims, label):
             before = counts()
@@ -357,7 +361,7 @@ def verify(directory, kube, port_forward, diagnose, *, bedrock=None):
             delta(before, (0, 0, 1))
         print("HUD cancelled in flight: one model attempt, timely result suppressed", flush=True)
         finding(6, SEARCH)
-        print("HUD search allowed: search POST/adapter entry/model attempt +1/+1/+1", flush=True)
+        print("PASS search allowed: search POSTs=1, adapter entries=1, model attempts=1", flush=True)
         search_failure(
             "Dogwood denial", 7, (1, 0, 0), {502}, search={**SEARCH, "query_id": DENIED}, broker_status="403"
         )
