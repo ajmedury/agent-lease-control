@@ -1,12 +1,17 @@
 # Agent Runtime and Guardrail Proxy
 
-Run this example from the repository root on a Mac with OrbStack started, Docker Buildx, kind, kubectl, OpenSSL with `req -addext`, and Python 3.13. Allow time for the initial Rust image builds and for the original worker passport to expire. The gateway uses loopback port 18443. Set `PILOT_FIXTURE_PORT` to a free port if that port is occupied.
+Run this example from the repository root on a Mac with OrbStack started, Docker Buildx, kind, kubectl, OpenSSL with `req -addext`, and Python 3.13. Allow time for the initial Rust image builds and for the original worker passport to expire. The gateway uses loopback port 18443. If the port is occupied, the runner prints a retry command with an available port. Paste it from the repository root in the same terminal.
+
+Use Homebrew to install any missing prerequisites. Skip the first command if OrbStack is already installed.
 
 ```sh
-# On a Mac with Homebrew, install missing prerequisites and launch OrbStack.
-brew install --cask orbstack # Skip if already installed.
-open -a OrbStack
-brew install python@3.13 kind kubectl openssl@3 # Install only missing tools.
+brew install --cask orbstack
+brew install python@3.13 kind kubectl openssl@3
+```
+
+Start OrbStack with `open -a OrbStack`. Once its Docker engine is ready, run these commands from the repository root.
+
+```sh
 docker --context orbstack info
 docker --context orbstack buildx version
 export PATH="$(brew --prefix openssl@3)/bin:$PATH"

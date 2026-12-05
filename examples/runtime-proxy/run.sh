@@ -35,6 +35,7 @@ if command -v python >/dev/null; then
   python -c 'import httpx, cryptography' 2>/dev/null ||
     { echo "Install dependencies in the active environment with python -m pip install -r pilot/gateway/requirements.txt." >&2; failed=1; }
   python - "${PILOT_FIXTURE_PORT:-18443}" <<'PYPORT' || failed=1
+import errno
 import socket
 import sys
 
@@ -45,7 +46,14 @@ try:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", port))
 except (ValueError, OSError) as exc:
-    sys.exit(f"Gateway port {sys.argv[1]} unavailable: {exc}. Set PILOT_FIXTURE_PORT to a free port.")
+    print(f"Gateway port {sys.argv[1]} unavailable: {exc}.", file=sys.stderr)
+    if isinstance(exc, OSError) and exc.errno == errno.EADDRINUSE:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            retry_port = probe.getsockname()[1]
+        print("Retry from the repository root:", file=sys.stderr)
+        sys.exit(f"PILOT_FIXTURE_PORT={retry_port} ./examples/runtime-proxy/run.sh")
+    sys.exit("Set PILOT_FIXTURE_PORT to a free port.")
 PYPORT
 fi
 (( failed == 0 )) || exit 2
