@@ -4,6 +4,22 @@ A Kubernetes control plane for workers with time-limited access. FastAPI authent
 
 ## Run the Booking Bot example
 
+### How the handoff survives a restart
+
+```mermaid
+flowchart LR
+    A["Customer A<br/>Owns the handoff"] -->|"Schedule and read"| G
+    B["Customer B<br/>Receives HTTP 404"] -->|"Request the same handoff"| G
+    subgraph CP["Agent Lease Control"]
+        G["FastAPI gateway"] --> R["Rust scheduler"]
+    end
+    R -->|"Persist schedule and handoff"| D[("DynamoDB Local<br/>Stays running across restart")]
+    classDef control fill:#17546d,stroke:#0e7490,color:#fff
+    classDef store fill:#51428b,stroke:#8170c1,color:#fff
+    class G,R control
+    class D store
+```
+
 On a Mac with Homebrew, install OrbStack if it is missing with
 `brew install --cask orbstack` and start it with `open -a OrbStack`.
 Wait for `docker --context orbstack info` to succeed and verify
@@ -24,3 +40,23 @@ The gateway, controller and store are real. Customer sign-ins, the Kubernetes AP
 ## Run a worker through Guardrail Proxy
 
 The [Runtime and Guardrail Proxy example](examples/runtime-proxy/README.md) creates a disposable Kubernetes cluster and sends a signed assignment through FastAPI to a leased worker. The worker presents its Pod-bound passport to the TLS proxy, which checks policy and forwards the allowed request to a recording provider. The example checks the provider’s dispatch count after renewal, Pod replacement and revocation.
+
+### How a leased worker calls a provider
+
+```mermaid
+flowchart LR
+    C["Client"] -->|"Signed assignment"| G
+    subgraph CP["Agent Lease Control"]
+        G["FastAPI gateway"]
+        R["Rust controller"]
+    end
+    G -->|"Deliver assignment"| W["Kubernetes worker"]
+    R -.->|"Manage worker and lease"| W
+    W -->|"Tool call with Pod-bound passport"| P["Guardrail Proxy"]
+    P -.->|"Check active grant"| G
+    P -->|"Policy allows request"| F["Recording provider<br/>Local fixture"]
+    classDef control fill:#17546d,stroke:#0e7490,color:#fff
+    classDef guard fill:#51428b,stroke:#8170c1,color:#fff
+    class G,R control
+    class P guard
+```
