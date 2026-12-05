@@ -1,62 +1,63 @@
-# Agent Lease Control
+# Agent Lease Control (codename Kraken)
 
-A Kubernetes control plane for workers with time-limited access. FastAPI authenticates client requests. A Rust controller reconciles workers and records leases, grants and scheduled work in DynamoDB.
+**Agent Lease Control manages time-limited access for agents running in Kubernetes.** One deployment can manage multiple agents. Each agent takes an assignment and can use the tools authorized for its run while its lease is active.
+
+Consider a customer who schedules a booking handoff. The customer needs to find it again after a service restart. Another customer should have no access to it. Later, when an agent takes an assignment and calls a provider, the provider request should go through only while that agent has permission. The two examples in this repository let you see these guarantees separately.
+
+## How the lease manager works
+
+1. **Accept the work.** A client calls the FastAPI gateway. The gateway authenticates the caller. The Rust controller records leases, permission grants, and scheduled work in DynamoDB so the control plane can recover its state after a restart.
+2. **Give the worker temporary access.** For a worker run, the controller manages the Kubernetes Pod that executes the assignment. The lease sets the lifetime of access. A grant describes what is allowed. The worker gets a short-lived credential, called a *passport*, tied to its Pod.
+3. **Check access when the agent uses a tool.** The worker presents its passport to Guardrail Proxy. The proxy checks the active grant and policy before forwarding the request. A worker can continue with a renewed passport. Replacing the Pod or revoking the run prevents further dispatch with the old passport.
 
 ## Run the Booking Bot example
 
-### How the handoff survives a restart
+**Start here to see a customer’s work survive a restart.** This example runs the gateway, Rust controller, and DynamoDB Local on an internal Docker network. It uses fixtures for customer sign-ins, the Kubernetes API, and the venue link.
 
-```mermaid
-flowchart LR
-    A["Customer A<br/>Owns the handoff"] -->|"Schedule and read"| G
-    B["Customer B<br/>Receives HTTP 404"] -->|"Request the same handoff"| G
-    subgraph CP["Agent Lease Control"]
-        G["FastAPI gateway"] --> R["Rust scheduler"]
-    end
-    R -->|"Persist schedule and handoff"| D[("DynamoDB Local<br/>Stays running across restart")]
-    classDef control fill:#17546d,stroke:#0e7490,color:#fff
-    classDef store fill:#51428b,stroke:#8170c1,color:#fff
-    class G,R control
-    class D store
-```
+1. Clone the repository and enter it.
 
-On a Mac with Homebrew, install OrbStack if it is missing with
-`brew install --cask orbstack` and start it with `open -a OrbStack`.
-Wait for `docker --context orbstack info` to succeed and verify
-`docker --context orbstack buildx version`. If the Docker CLI is missing,
-enable OrbStack’s CLI tools. If Buildx is missing, install its CLI plugin.
-Run the example from the repository root.
+   ```sh
+   git clone https://github.com/ajmedury/agent-lease-control.git
+   cd agent-lease-control
+   ```
 
-```sh
-./examples/booking-bot/run.sh
-```
+2. On a Mac with Homebrew, install OrbStack if needed with `brew install --cask orbstack`. Start it with `open -a OrbStack`. Wait for the first command below to succeed, then check Buildx. If the Docker command is missing, enable OrbStack’s CLI tools. If the second command fails, check that the Docker Buildx plugin is installed.
 
-The example creates a scheduled handoff and reads it as customer A. It restarts FastAPI and Rust against the same DynamoDB Local store, verifies that A still sees exactly one handoff with the original ID, and checks that customer B receives HTTP 404. The last line ends with `Demo PASS · Cleanup PASS` on success. The first run downloads public dependencies and compiles Rust.
+   ```sh
+   docker --context orbstack info
+   docker --context orbstack buildx version
+   ```
 
-The gateway, controller and store are real. Customer sign-ins, the Kubernetes API and the venue link are local fixtures. The example runs on an internal Docker network. To test cleanup on failure, set `BOOKING_DEMO_FAIL=1` when running the command. It should exit with status 1 and end with `Demo FAIL · Cleanup PASS`.
+3. From the repository root, run the demo. The first run downloads dependencies and compiles Rust.
 
-[Booking client](examples/booking-bot/walk_client.py) · [Lifecycle API](docs/lifecycle-openapi.json) · [Passport API](docs/passport-openapi.json) · [Apache License 2.0](LICENSE)
+   ```sh
+   ./examples/booking-bot/run.sh
+   ```
+
+**What to look for:** Customer A sees exactly one handoff with the same ID before and after the gateway and controller restart. Customer B gets HTTP 404 for that ID. The command exits with status 0 and ends with `Demo PASS · Cleanup PASS`.
+
+To exercise failure cleanup, run `BOOKING_DEMO_FAIL=1 ./examples/booking-bot/run.sh`. This deliberately fails after publishing the handoff. Expect exit status 1 and `Demo FAIL · Cleanup PASS`.
 
 ## Run a worker through Guardrail Proxy
 
-The [Runtime and Guardrail Proxy example](examples/runtime-proxy/README.md) creates a disposable Kubernetes cluster and sends a signed assignment through FastAPI to a leased worker. The worker presents its Pod-bound passport to the TLS proxy, which checks policy and forwards the allowed request to a recording provider. The example checks the provider’s dispatch count after renewal, Pod replacement and revocation.
-
-### How a leased worker calls a provider
+**Choose this example to watch an agent execute a signed assignment in Kubernetes.** Follow the setup and run instructions in the [Runtime and Guardrail Proxy guide](examples/runtime-proxy/README.md).
 
 ```mermaid
 flowchart LR
-    C["Client"] -->|"Signed assignment"| G
-    subgraph CP["Agent Lease Control"]
-        G["FastAPI gateway"]
-        R["Rust controller"]
-    end
-    G -->|"Deliver assignment"| W["Kubernetes worker"]
-    R -.->|"Manage worker and lease"| W
-    W -->|"Tool call with Pod-bound passport"| P["Guardrail Proxy"]
-    P -.->|"Check active grant"| G
-    P -->|"Policy allows request"| F["Recording provider<br/>Local fixture"]
-    classDef control fill:#17546d,stroke:#0e7490,color:#fff
-    classDef guard fill:#51428b,stroke:#8170c1,color:#fff
-    class G,R control
-    class P guard
+    C[Client] -->|Signed assignment| G[FastAPI gateway]
+    G -->|Deliver assignment| W[Worker Pod]
+    R[Rust controller] -.->|Manage Pod and lease| W
+    W -->|Tool call with passport| P[Guardrail Proxy]
+    P -.->|Check active grant| G
+    P -->|Allowed request| F[Recording provider]
 ```
+
+The guide creates a disposable cluster and uses a local recording provider so you can count which requests actually reach it. Watch for one provider call after the same Pod renews its passport, then zero additional calls when the old passport is replayed after Pod replacement or run revocation.
+
+## Explore the repository
+
+- Follow the customer’s requests in the [Booking Bot client](examples/booking-bot/walk_client.py).
+- Inspect the endpoints for [worker lifecycle](docs/lifecycle-openapi.json) and [passports](docs/passport-openapi.json).
+- Read the control plane implementation in the [FastAPI gateway](pilot/gateway/) and [Rust controller](pilot/lifecycle/).
+
+[Apache License 2.0](LICENSE)
