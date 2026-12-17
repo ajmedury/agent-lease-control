@@ -6,6 +6,9 @@ reports how many calls reached the provider after revocation.
 
   lease.py MODE NAME POLICY --context KUBE_CONTEXT [--lease SECONDS] [--deny-policy FILE]
 
+NAME is a prefix of at most 10 characters. The sandbox is named NAME plus a
+random suffix, so no two runs share a name.
+
 Every kubectl call names KUBE_CONTEXT, so the Pod delete and the recorder
 reads cannot land on another cluster.
 
@@ -49,16 +52,6 @@ def run(*cmd, check=True, timeout=180):
     if check and done.returncode:
         raise SystemExit(f"{' '.join(cmd[:4])} failed: {done.stderr.strip()[-400:]}")
     return done
-
-
-def sandbox_id(name):
-    """The gateway's ID for the sandbox holding this name, or "" if unknown."""
-    out = run("openshell", "sandbox", "get", *GATEWAY, name, check=False).stdout
-    for line in out.splitlines():
-        key, _, value = line.strip().partition(":")
-        if key.lower() == "id":
-            return value.strip()
-    return ""
 
 
 def calls(tag, pod):
@@ -189,6 +182,13 @@ def main():
         parser.error("policy mode needs --deny-policy")
 
     KUBECTL.extend(["--context", args.context])
+    # Every run gets a sandbox name of its own. Nothing else can then hold the
+    # name, so deleting by name, here or by hand, can only reach this run's
+    # sandbox. OpenShell caps names at 19 characters.
+    if len(args.name) > 10:
+        parser.error("NAME must be at most 10 characters; a 9-character suffix is added")
+    args.name = f"{args.name}-{uuid.uuid4().hex[:8]}"
+    print(f"sandbox name for this run: {args.name}")
 
     # Taken before the clock is read: the offset and the whole call history
     # are only valid for this one recorder container.
@@ -216,32 +216,29 @@ def lease(args, watch):
             "--approval-mode", "manual", "--no-auto-providers", "--no-tty", "--detach",
             "--env", f"PROVIDER_URL={PROVIDER}", "--", PYTHON, "-c", WORKLOAD, tag)
     except BaseException:
-        # The gateway may have accepted a create the CLI never confirmed. This
-        # run cannot prove the sandbox is its own, so it is not deleted here.
-        print(f"create was not confirmed. A sandbox named {args.name} on gateway "
-              f"{GATEWAY[1]} is this run's only if its command ends with the tag {tag}; "
-              "delete it only then. A sandbox with another tag belongs to another run "
-              "(the create may have failed because the name was taken): leave it alone.",
+        # The gateway may have accepted a create the CLI never confirmed. The
+        # name is unique to this run, so a sandbox holding it is this run's.
+        print(f"create was not confirmed. If gateway {GATEWAY[1]} has a sandbox named "
+              f"{args.name}, it is this run's (the name is unique to the run): delete it.",
               file=sys.stderr)
         raise
-    state = {"delete_attempted": False, "delete_confirmed": False, "recorder": recorder,
+    state = {"delete_confirmed": False, "recorder": recorder,
              "watch": watch}
 
     def cleanup():
         """Free the sandbox name. Returns an error message, or None."""
         if state["delete_confirmed"]:
             return None
-        if state["delete_attempted"]:
-            # The revocation delete may have succeeded without confirming, and
-            # the name may already belong to another run: do not retry by name.
-            return (f"delete of sandbox {args.name} was not confirmed; "
-                    "it may still exist and was not retried")
+        # The name is unique to this run, so deleting by name is safe even
+        # after a revocation delete that was never confirmed.
         try:
             done = run("openshell", "sandbox", "delete", *GATEWAY, args.name, check=False)
         except (subprocess.SubprocessError, OSError) as failure:
             # A timeout or a missing CLI raises instead of returning a status.
             return (f"cleanup did not finish, sandbox {args.name} may still exist: "
                     f"{type(failure).__name__}")
+        if done.returncode and "not found" in done.stderr.lower():
+            return None  # already gone, for instance after an unconfirmed delete
         if done.returncode:
             return (f"cleanup failed, sandbox {args.name} may still exist: "
                     f"{done.stderr.strip()[-300:]}")
@@ -261,8 +258,7 @@ def lease(args, watch):
 
 def measure(args, tag, started, offset, uncertainty, state):
     """Run the lease and revocation. Records in state when this run's own
-    revocation delete was attempted and confirmed, so cleanup never deletes a
-    name this run may no longer own."""
+    revocation delete was confirmed, so cleanup does not repeat it."""
     while not calls(tag, state["recorder"][0]):
         if time.time() - started > 120:
             raise SystemExit("workload never reached the provider")
@@ -270,13 +266,12 @@ def measure(args, tag, started, offset, uncertainty, state):
     first = calls(tag, state["recorder"][0])[0]
     owner = {}
     if args.mode == "pod":
-        # This run's tagged calls are arriving, so the sandbox and Pod that
-        # hold the name now are this run's. Pin both.
-        owner["sandbox"] = sandbox_id(args.name)
+        # The name is unique to this run, so the Pod under it is this run's.
+        # Pin its UID so a restarted Pod is not mistaken for the original.
         owner["pod"] = run(*KUBECTL, "-n", NAMESPACE, "get", "pod", f"default--{args.name}",
                            "-o", "jsonpath={.metadata.uid}").stdout.strip()
-        if not owner["sandbox"] or not owner["pod"]:
-            raise SystemExit("inconclusive: could not identify this run's sandbox and Pod")
+        if not owner["pod"]:
+            raise SystemExit("inconclusive: could not identify this run's workload Pod")
     print(f"first call {first - (started + offset):.1f}s after create was issued")
 
     time.sleep(args.lease)
@@ -295,17 +290,14 @@ def measure(args, tag, started, offset, uncertainty, state):
                          "before revocation")
     issued = time.time()
     if args.mode == "delete":
-        state["delete_attempted"] = True
         run("openshell", "sandbox", "delete", *GATEWAY, args.name)
         state["delete_confirmed"] = True
     elif args.mode == "policy":
         run("openshell", "policy", "set", *GATEWAY, args.name,
             "--policy", args.deny_policy, "--wait")
     else:
-        # Delete only the Pod seen while this run's sandbox held the name. The
-        # UID precondition makes the API server refuse a replacement Pod.
-        if sandbox_id(args.name) != owner["sandbox"]:
-            raise SystemExit("inconclusive: the sandbox name changed hands before revocation")
+        # The UID precondition makes the API server refuse a Pod that was
+        # recreated since it was pinned.
         options = json.dumps({"kind": "DeleteOptions", "apiVersion": "v1",
                               "preconditions": {"uid": owner["pod"]}})
         done = subprocess.run(

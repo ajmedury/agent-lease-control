@@ -25,18 +25,26 @@ def chat(label, bearer):
     try:
         with urlopen(req, timeout=20) as r:
             print("RESULT", label, r.status, json.load(r)["choices"][0]["message"]["content"])
-            return r.status
+            return r.status, ""
     except HTTPError as e:
-        print("RESULT", label, e.code, e.read().decode()[:200])
-        return e.code
+        body = e.read().decode()
+        print("RESULT", label, e.code, body[:200])
+        try:
+            kind = json.loads(body)["error"]["type"]
+        except (ValueError, KeyError, TypeError):
+            kind = ""
+        return e.code, kind
 
 
 # The placeholder must work, because the supervisor swaps in the real key, and
 # a made-up key must be refused. Anything else is a failed check.
 accepted = chat("placeholder from env", key)
 refused = chat("made-up key", "sk-not-a-real-key")
-if accepted != 200:
-    raise SystemExit(f"placeholder call returned {accepted}; expected 200")
-if refused not in (400, 401, 403):
-    raise SystemExit(f"made-up key returned {refused}; expected a refusal")
+if accepted[0] != 200:
+    raise SystemExit(f"placeholder call returned {accepted[0]}; expected 200")
+# A refusal must be about the key. LiteLLM with no database cannot look up an
+# unknown key and says so with 400 no_db_connection; with one it answers 401.
+key_refused = refused[0] in (401, 403) or refused == (400, "no_db_connection")
+if not key_refused:
+    raise SystemExit(f"made-up key returned {refused[0]} {refused[1]}; expected a key refusal")
 print("Placeholder accepted and made-up key refused.")

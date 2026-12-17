@@ -67,7 +67,7 @@ python lease.py policy lease-b policies/lease-allow.yaml --context kind-openshel
 python lease.py pod    lease-c policies/lease-allow.yaml --context kind-openshell-spike
 ```
 
-`--context` is required and is used for every kubectl call, including the Pod delete. Each run tags its recorder calls uniquely and deletes its sandbox when it finishes, so a name can be reused. The script reads the recorder Pod's clock first and reports the offset it used; a call is counted as after revocation whenever the uncertainty allows it. A run is reported as inconclusive, not as zero, if the workload had stopped calling before revocation or the recorder restarted during the run.
+`--context` is required and is used for every kubectl call, including the Pod delete. The name is a prefix of at most 10 characters: each run adds a random suffix, so no two runs share a sandbox name, and each tags its recorder calls uniquely and deletes its sandbox when it finishes. Pod mode deletes the workload Pod with a UID precondition. The script reads the recorder Pod's clock first and reports the offset it used; a call is counted as after revocation whenever the uncertainty allows it. A run is reported as inconclusive, not as zero, if the workload had stopped calling before revocation or the recorder restarted during the run.
 
 Stage 4. `litellm.yaml` uses `imagePullPolicy: Never`, so load the image into the node first. The image is multi-architecture and `kind load docker-image` fails on it, so export one platform (use `linux/amd64` on an x86 host):
 
