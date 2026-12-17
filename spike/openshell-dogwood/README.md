@@ -14,6 +14,7 @@ Everything here was run against OpenShell v0.1.13 (commit `507c41f`) on a single
 | `broker.dw` | Example Dogwood policy for agent `acme/a` |
 | `make-policy.py` | Attaches the middleware, an agent identity and a Dogwood source to an OpenShell sandbox policy |
 | `openshell-values.yaml` | Helm values: sandbox namespace and the middleware registration |
+| `openshell-values-relay-local.yaml` | Helm values: agent trace relay to the local sink |
 | `openshell-values-langfuse.yaml` | Helm values: agent trace relay to Langfuse Cloud (US), auth header from a Secret |
 | `kind.yaml` | kind cluster config with the default CNI disabled |
 | `policies/` | Sandbox policies used in the runs: the Runtime policy with `version: 1`, and the stage 3 allow and deny-all pair |
@@ -81,8 +82,17 @@ kubectl --context kind-openshell-spike -n litellm create secret generic litellm-
 kubectl --context kind-openshell-spike apply -f litellm.yaml
 openshell profile import -f litellm-profile.yaml
 # create provider "litellm" of type litellm-spike with LITELLM_API_KEY set from that Secret
-kubectl --context kind-openshell-spike apply -f otlp-sink.yaml          # local sink, or use openshell-values-langfuse.yaml
 ```
+
+Then point the gateway's agent trace relay at a collector. For the local sink, with the base values first:
+
+```sh
+kubectl --context kind-openshell-spike apply -f otlp-sink.yaml
+helm --kube-context kind-openshell-spike upgrade openshell oci://quay.io/ai-openshell/charts/openshell \
+  --version 0.1.13 -n openshell -f openshell-values.yaml -f openshell-values-relay-local.yaml
+```
+
+The upgrade restarts the gateway, so restart the port-forward. Run `traced-call.py` in a sandbox made from the `Dockerfile.otel-worker` image with the `litellm` provider attached, then read the sink's log for the span and its `openshell.sandbox.id`. For Langfuse Cloud use `openshell-values-langfuse.yaml` in place of the local file.
 
 For Langfuse Cloud, create the `langfuse-otlp-headers` Secret in the gateway namespace yourself, from an interactive terminal, with one key `headers` holding `authorization=Basic <base64 of public:secret>`. Keep the keys out of shell history, values files and Git.
 

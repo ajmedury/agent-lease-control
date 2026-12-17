@@ -199,10 +199,17 @@ def lease(args, watch):
     # A fresh tag per run, so recorder lines from an earlier sandbox of the
     # same name cannot stand in for this one.
     tag = f"{args.name}-{int(started * 1000)}"
-    run("openshell", "sandbox", "create", *GATEWAY, "--name", args.name,
-        "--from", "agent-runtime-agent:local", "--policy", args.policy,
-        "--approval-mode", "manual", "--no-auto-providers", "--no-tty", "--detach",
-        "--env", f"PROVIDER_URL={PROVIDER}", "--", PYTHON, "-c", WORKLOAD, tag)
+    try:
+        run("openshell", "sandbox", "create", *GATEWAY, "--name", args.name,
+            "--from", "agent-runtime-agent:local", "--policy", args.policy,
+            "--approval-mode", "manual", "--no-auto-providers", "--no-tty", "--detach",
+            "--env", f"PROVIDER_URL={PROVIDER}", "--", PYTHON, "-c", WORKLOAD, tag)
+    except BaseException:
+        # The gateway may have accepted a create the CLI never confirmed. This
+        # run cannot prove the sandbox is its own, so it is not deleted here.
+        print(f"create was not confirmed: check gateway {GATEWAY[1]} for sandbox "
+              f"{args.name} and delete it by hand if it exists", file=sys.stderr)
+        raise
     state = {"delete_attempted": False, "delete_confirmed": False, "recorder": recorder,
              "watch": watch}
 
@@ -257,9 +264,12 @@ def measure(args, tag, started, offset, uncertainty, state):
                          "during the lease, so its call history is incomplete")
     # The workload calls twice a second. If it has gone quiet, a zero after
     # revocation would say nothing about revocation.
-    quiet = time.time() + offset - max(during)
-    if quiet > LIVE_WINDOW + uncertainty:
-        raise SystemExit(f"inconclusive: workload last called {quiet:.1f}s before revocation")
+    # Use the oldest the last call could be, so an uncertain clock cannot make
+    # a silent workload look live.
+    quiet = time.time() + offset - max(during) + uncertainty + RECORDER_ROUNDING
+    if quiet > LIVE_WINDOW:
+        raise SystemExit(f"inconclusive: workload may have last called {quiet:.1f}s "
+                         "before revocation")
     issued = time.time()
     if args.mode == "delete":
         state["delete_attempted"] = True
