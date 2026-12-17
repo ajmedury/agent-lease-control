@@ -12,7 +12,7 @@ metadata:
   namespace: otlp-sink
 data:
   sink.py: |
-    import gzip, io, json, math, time, zlib
+    import json, math, time, zlib
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from google.protobuf.json_format import MessageToDict, MessageToJson
     from google.rpc.status_pb2 import Status
@@ -38,15 +38,34 @@ data:
         return [[item.key, value(item.value)] for item in items]
 
     def gunzip(data):
-        """The decompressed bytes, or None if the data is not valid gzip. Stops
-        one byte past MAX_EXPORT, so the caller can tell the export is too
-        large without inflating all of it. The standard reader handles a body
-        of several gzip members in one pass."""
-        try:
-            with gzip.GzipFile(fileobj=io.BytesIO(data)) as source:
-                return source.read(MAX_EXPORT + 1)
-        except (OSError, EOFError, zlib.error):
-            return None
+        """The decompressed bytes, or None if the data is not valid gzip.
+        Returns early, with more than MAX_EXPORT bytes, once the output passes
+        that limit.
+
+        zlib's own gzip decoding is used because it is strict: it checks each
+        member's header, flags and checksums, and accepts nothing between or
+        after members. A body may be several members in a row. Input is fed
+        in small pieces, so the work is linear in the body however many
+        members it has, and one piece can inflate to about 1 MiB at most.
+        """
+        if not data:
+            return None  # no member at all
+        out, position = bytearray(), 0
+        while position < len(data):
+            inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            while not inflater.eof:
+                piece = data[position:position + 1024]
+                if not piece:
+                    return None  # the member is cut short
+                position += len(piece)
+                try:
+                    out += inflater.decompress(piece)
+                except zlib.error:
+                    return None
+                if len(out) > MAX_EXPORT:
+                    return bytes(out)
+            position -= len(inflater.unused_data)  # the next member starts here
+        return bytes(out)
 
     class Handler(BaseHTTPRequestHandler):
         def media(self):
