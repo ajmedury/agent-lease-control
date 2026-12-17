@@ -198,16 +198,19 @@ def recorder_clock(pod):
     Call times are stamped by the recorder, revocation times by this machine.
     Returns (offset, uncertainty) in seconds, where recorder = local + offset.
     """
-    best = None
+    probes = []
     for _ in range(3):
         sent = time.time()
         out = run(*KUBECTL, "-n", "recorder", "exec", f"pod/{pod}", "--",
                   PYTHON, "-c", "import time; print(time.time())").stdout
         received = time.time()
-        sample = (float(out.strip()) - (sent + received) / 2, (received - sent) / 2)
-        if best is None or sample[1] < best[1]:
-            best = sample
-    return best
+        probes.append((float(out.strip()) - (sent + received) / 2, (received - sent) / 2))
+    # Every probe counts as evidence, not only the one returned: probes that
+    # cannot all be true mean a clock stepped between them.
+    if combine_clocks(probes) is None:
+        raise SystemExit("inconclusive: the recorder's clock offset changed while it "
+                         "was being measured")
+    return min(probes, key=lambda probe: probe[1])
 
 
 def combine_clocks(samples):
@@ -362,6 +365,7 @@ def measure(args, tag, started, offset, uncertainty, state):
     if quiet > LIVE_WINDOW:
         raise SystemExit(f"inconclusive: workload may have last called {quiet:.1f}s "
                          "before revocation")
+    last_before = max(during)
     issued = time.time()
     if args.mode == "delete":
         run("openshell", "sandbox", "delete", *GATEWAY, args.name)
@@ -397,6 +401,12 @@ def measure(args, tag, started, offset, uncertainty, state):
         raise SystemExit("inconclusive: the recorder's clock offset changed during the "
                          "run, so calls cannot be placed before or after revocation")
     offset, uncertainty = combine_clocks(clocks)
+    # The liveness check above used the bound known then. The final bound can
+    # be wider, so the check is repeated with it, as of the moment of issue.
+    quiet = issued + offset - last_before + uncertainty + RECORDER_ROUNDING
+    if quiet > LIVE_WINDOW:
+        raise SystemExit(f"inconclusive: under the final clock bound the workload may "
+                         f"have last called {quiet:.1f}s before revocation")
     # Compare on the recorder's clock. Subtracting the uncertainty, and the
     # recorder's rounding of each timestamp to the millisecond, counts a call
     # as "after" whenever it might have been.
