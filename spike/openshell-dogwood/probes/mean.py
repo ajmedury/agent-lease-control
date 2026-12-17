@@ -11,8 +11,12 @@ from urllib.request import Request, urlopen
 checks = []
 for argument in sys.argv[1:]:
     count, _, expected = argument.partition("=")
-    if not count.isdigit() or int(count) < 1 or expected not in ("allow", "deny"):
+    if not count.isdigit() or expected not in ("allow", "deny"):
         raise SystemExit(f"bad argument {argument!r}; use COUNT=allow or COUNT=deny")
+    if int(count) == 0 and expected == "allow":
+        # Zero values is a real boundary to probe, but only as a denial:
+        # there is no mean of nothing to check an allow against.
+        raise SystemExit("0=allow cannot be checked; use 0=deny")
     checks.append((int(count), expected))
 if not checks:
     raise SystemExit("nothing to check; pass arguments such as 3=allow 4=deny")
@@ -23,9 +27,9 @@ for n, expected in checks:
     req = Request(os.environ["BROKER_URL"] + "/tools/mean", data=json.dumps({"values": values}).encode(), headers={"Content-Type": "application/json"})
     try:
         with urlopen(req, timeout=10) as r:
-            status, text = r.status, r.read().decode()
+            status, text = r.status, r.read().decode(errors="replace")
     except HTTPError as e:
-        status, text = e.code, e.read().decode()
+        status, text = e.code, e.read().decode(errors="replace")
     print("RESULT", n, "values ->", status, text[:300])
     try:
         body = json.loads(text)
@@ -34,7 +38,10 @@ for n, expected in checks:
     if not isinstance(body, dict):
         body = {}
     if expected == "allow":
-        ok = status == 200 and body == {"mean": sum(values) / n}
+        # A number, not a bool: in Python True == 1.0.
+        mean = body.get("mean")
+        ok = (status == 200 and set(body) == {"mean"} and type(mean) in (int, float)
+              and mean == sum(values) / n)
     else:
         # The middleware's own denial. A 403 for any other reason, such as the
         # middleware being down, is not the policy decision under test.
