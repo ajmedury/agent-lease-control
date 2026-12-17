@@ -12,7 +12,7 @@ metadata:
   namespace: otlp-sink
 data:
   sink.py: |
-    import json, time
+    import json, math, time
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
@@ -20,6 +20,8 @@ data:
 
     def value(any_value):
         kind = any_value.WhichOneof("value")
+        if kind == "double_value" and not math.isfinite(any_value.double_value):
+            return str(any_value.double_value)  # NaN and infinities are not valid JSON
         if kind in ("string_value", "bool_value", "int_value", "double_value"):
             return getattr(any_value, kind)
         if kind == "bytes_value":

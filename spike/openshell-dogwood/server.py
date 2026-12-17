@@ -70,7 +70,9 @@ def check_config(config):
 
 def decide(config, operation):
     """Ask the evaluator. Returns 'allow', 'deny' or 'error'."""
-    request = {"source": config["source"], "principal": config["agent"], **operation}
+    # Serialised before the clock starts, so the budget covers only the exchange.
+    payload = json.dumps({"source": config["source"], "principal": config["agent"],
+                          **operation}).encode()
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
             # One budget for the whole exchange, inside the gateway's 2 s hook
@@ -86,7 +88,7 @@ def decide(config, operation):
             client.settimeout(remaining())
             client.connect(SOCKET)
             client.settimeout(remaining())
-            client.sendall(json.dumps(request).encode())
+            client.sendall(payload)
             client.shutdown(socket.SHUT_WR)
             # A stream socket may deliver the verdict line in pieces.
             answer = b""
