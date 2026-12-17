@@ -90,14 +90,18 @@ def decide(config, operation):
             client.settimeout(remaining())
             client.sendall(payload)
             client.shutdown(socket.SHUT_WR)
-            # A stream socket may deliver the verdict line in pieces.
+            # A stream socket may deliver the verdict line in pieces. Read to
+            # end of stream, so the result does not depend on where the pieces
+            # fall: anything after the line makes the answer invalid.
             answer = b""
-            while len(answer) < 16 and not answer.endswith(b"\n"):
+            while len(answer) <= 16:
                 client.settimeout(remaining())
-                chunk = client.recv(16 - len(answer))
+                chunk = client.recv(17 - len(answer))
                 if not chunk:
                     break
                 answer += chunk
+            else:
+                return "error"  # longer than any verdict
     except OSError:
         return "error"
     # Only the evaluator's complete line counts. "allow" cut short before its

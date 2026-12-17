@@ -305,11 +305,14 @@ def lease(args, watch, recorder):
 def measure(args, tag, started, offset, uncertainty, state):
     """Run the lease and revocation. Records in state when this run's own
     revocation delete was confirmed, so cleanup does not repeat it."""
-    while not calls(tag, state["recorder"][0]):
+    # The first non-empty read is kept as the baseline, not read again: it
+    # holds the earliest calls this run ever saw.
+    initial = calls(tag, state["recorder"][0])
+    while not initial:
         if time.time() - started > 120:
             raise SystemExit("workload never reached the provider")
         time.sleep(1)
-    initial = calls(tag, state["recorder"][0])
+        initial = calls(tag, state["recorder"][0])
     first = initial[0]
     owner = {}
     if args.mode == "pod":
