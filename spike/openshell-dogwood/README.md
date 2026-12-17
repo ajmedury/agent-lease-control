@@ -114,7 +114,7 @@ docker run --rm --user "$(id -u):$(id -g)" \
    && PYTHONPATH=/tmp/stubs python /work/idempotency.py host.docker.internal:18080 /certs'
 ```
 
-`--user` runs the client as you, so it can read an owner-only client key without loosening its permissions. `host.docker.internal` is how a container reaches the host's loopback port-forward on Docker Desktop and OrbStack. On native Linux Docker Engine that name does not exist and the port-forward listens on loopback only, so add `--network host` and use `localhost:18080` as the target; do not bind the port-forward to other interfaces.
+This command was run on OrbStack only. `--user` runs the client as you, so it can read an owner-only client key without loosening its permissions, and `host.docker.internal` is how a container reaches the host's loopback port-forward on Docker Desktop and OrbStack. On rootful Linux Docker Engine without user-namespace remapping, that name does not exist and the port-forward listens on loopback only, so add `--network host` and use `localhost:18080` as the target; do not bind the port-forward to other interfaces. That variant was not run. Rootless Docker and daemons with user remapping map both users and loopback differently, and no recipe was worked out for them.
 
 The stub generation and imports were checked in the spike image; the call to a gateway was last run during the spike itself. The script prints the name of the sandbox it creates and leaves it running, so delete it afterwards.
 
