@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 GATEWAY = ["--gateway", "spike", "--workspace", "default"]
 NAMESPACE = "agent-runtime-sandboxes"
@@ -198,7 +199,7 @@ def lease(args, watch):
     started = time.time()
     # A fresh tag per run, so recorder lines from an earlier sandbox of the
     # same name cannot stand in for this one.
-    tag = f"{args.name}-{int(started * 1000)}"
+    tag = f"{args.name}-{uuid.uuid4().hex}"
     try:
         run("openshell", "sandbox", "create", *GATEWAY, "--name", args.name,
             "--from", "agent-runtime-agent:local", "--policy", args.policy,
