@@ -207,8 +207,11 @@ def lease(args, watch):
     except BaseException:
         # The gateway may have accepted a create the CLI never confirmed. This
         # run cannot prove the sandbox is its own, so it is not deleted here.
-        print(f"create was not confirmed: check gateway {GATEWAY[1]} for sandbox "
-              f"{args.name} and delete it by hand if it exists", file=sys.stderr)
+        print(f"create was not confirmed. A sandbox named {args.name} on gateway "
+              f"{GATEWAY[1]} is this run's only if its command ends with the tag {tag}; "
+              "delete it only then. A sandbox with another tag belongs to another run "
+              "(the create may have failed because the name was taken): leave it alone.",
+              file=sys.stderr)
         raise
     state = {"delete_attempted": False, "delete_confirmed": False, "recorder": recorder,
              "watch": watch}
