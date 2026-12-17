@@ -16,6 +16,7 @@ pod (delete the workload Pod out from under the sandbox).
 import argparse
 import json
 import subprocess
+import sys
 import time
 
 GATEWAY = ["--gateway", "spike", "--workspace", "default"]
@@ -102,24 +103,39 @@ def main():
         "--from", "agent-runtime-agent:local", "--policy", args.policy,
         "--approval-mode", "manual", "--no-auto-providers", "--no-tty", "--detach",
         "--env", f"PROVIDER_URL={PROVIDER}", "--", PYTHON, "-c", WORKLOAD, tag)
-    state = {"released": False}
+    state = {"delete_attempted": False, "delete_confirmed": False}
+
+    def cleanup():
+        """Free the sandbox name. Returns an error message, or None."""
+        if state["delete_confirmed"]:
+            return None
+        if state["delete_attempted"]:
+            # The revocation delete may have succeeded without confirming, and
+            # the name may already belong to another run: do not retry by name.
+            return (f"delete of sandbox {args.name} was not confirmed; "
+                    "it may still exist and was not retried")
+        done = run("openshell", "sandbox", "delete", *GATEWAY, args.name, check=False)
+        if done.returncode:
+            return (f"cleanup failed, sandbox {args.name} may still exist: "
+                    f"{done.stderr.strip()[-300:]}")
+        return None
+
     try:
         measure(args, tag, started, offset, uncertainty, state)
-    finally:
-        # Policy and Pod modes leave the sandbox behind; free the name. Delete
-        # mode has already released it, and by now the name may belong to
-        # another run, so leave it alone.
-        cleanup = None
-        if not state["released"]:
-            cleanup = run("openshell", "sandbox", "delete", *GATEWAY, args.name, check=False)
-    if cleanup is not None and cleanup.returncode:
-        raise SystemExit(f"cleanup failed, sandbox {args.name} may still exist: "
-                         f"{cleanup.stderr.strip()[-300:]}")
+    except BaseException:
+        error = cleanup()
+        if error:
+            print(error, file=sys.stderr)
+        raise
+    error = cleanup()
+    if error:
+        raise SystemExit(error)
 
 
 def measure(args, tag, started, offset, uncertainty, state):
-    """Run the lease and revocation. Sets state["released"] once this run's
-    own revocation has deleted the sandbox, so the caller does not delete again."""
+    """Run the lease and revocation. Records in state when this run's own
+    revocation delete was attempted and confirmed, so cleanup never deletes a
+    name this run may no longer own."""
     while not calls(tag):
         if time.time() - started > 120:
             raise SystemExit("workload never reached the provider")
@@ -131,8 +147,9 @@ def measure(args, tag, started, offset, uncertainty, state):
     before = len(calls(tag))
     issued = time.time()
     if args.mode == "delete":
+        state["delete_attempted"] = True
         run("openshell", "sandbox", "delete", *GATEWAY, args.name)
-        state["released"] = True
+        state["delete_confirmed"] = True
     elif args.mode == "policy":
         run("openshell", "policy", "set", *GATEWAY, args.name,
             "--policy", args.deny_policy, "--wait")
