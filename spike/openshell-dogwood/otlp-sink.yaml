@@ -37,6 +37,26 @@ data:
         # spoofed sandbox ID forwarded next to the real one would be hidden.
         return [[item.key, value(item.value)] for item in items]
 
+    def gunzip(data):
+        """The decompressed bytes, None if the data is not valid gzip, or more
+        than MAX_EXPORT bytes as soon as the output passes that limit. A gzip
+        body may be several members one after another; all are decoded
+        against the one limit."""
+        out = b""
+        while True:
+            inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            try:
+                out += inflater.decompress(data, MAX_EXPORT + 1 - len(out))
+            except zlib.error:
+                return None
+            if len(out) > MAX_EXPORT:
+                return out
+            if not inflater.eof:
+                return None  # truncated
+            data = inflater.unused_data
+            if not data:
+                return out
+
     class Handler(BaseHTTPRequestHandler):
         def media(self):
             return (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
@@ -84,22 +104,20 @@ data:
                 # A prefix can still parse, even as an empty request.
                 return self.refuse(400, INVALID_ARGUMENT, "body shorter than Content-Length")
             # The body is decoded as its Content-Encoding says, as a collector
-            # would: gzip is the one OTLP exporters use. The size limit holds
-            # for the decompressed bytes too.
-            encoding = (self.headers.get("Content-Encoding") or "identity").strip().lower()
-            if encoding == "gzip":
-                try:
-                    inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
-                    body = inflater.decompress(body, MAX_EXPORT + 1)
-                    complete = inflater.eof and not inflater.unused_data
-                except zlib.error:
+            # would: gzip is the one OTLP exporters use. Repeated header
+            # fields are one list, the same as a comma-separated value.
+            codings = [coding.strip().lower()
+                       for field in self.headers.get_all("Content-Encoding") or []
+                       for coding in field.split(",")]
+            codings = [coding for coding in codings if coding not in ("", "identity")]
+            if codings == ["gzip"]:
+                body = gunzip(body)
+                if body is None:
                     return self.refuse(400, INVALID_ARGUMENT, "body is not valid gzip")
                 if len(body) > MAX_EXPORT:
                     return self.refuse(413, RESOURCE_EXHAUSTED,
                                        "export larger than the sink accepts")
-                if not complete:
-                    return self.refuse(400, INVALID_ARGUMENT, "body is not valid gzip")
-            elif encoding != "identity":
+            elif codings:
                 return self.refuse(415, INVALID_ARGUMENT,
                                    "Content-Encoding must be gzip or identity")
             try:
