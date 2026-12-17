@@ -102,6 +102,19 @@ The upgrade restarts the gateway, so restart the port-forward. Run `traced-call.
 
 For Langfuse Cloud, create the `langfuse-otlp-headers` Secret in the gateway namespace yourself, from an interactive terminal, with one key `headers` holding `authorization=Basic <base64 of public:secret>`. Keep the keys out of shell history, values files and Git.
 
+The replay check, `idempotency.py`, needs OpenShell's gateway client stubs, which the spike image does not contain. Generate them from the pinned revision's `proto/` directory and run the script inside the spike image, which has `grpcio-tools`. With the gateway port-forwarded to 18080 and the CLI's client certificate directory for the `spike` gateway in `$certs`:
+
+```sh
+git clone --filter=blob:none https://github.com/ai-openshell/openshell /tmp/openshell
+git -C /tmp/openshell checkout 507c41feb1b83f442d6c0691181c4423e0783e71
+docker run --rm -v /tmp/openshell/proto:/proto:ro -v "$PWD/idempotency.py":/work/idempotency.py:ro \
+  -v "$certs":/certs:ro --entrypoint sh dogwood-middleware:spike -c \
+  'mkdir /tmp/stubs && python -m grpc_tools.protoc -I/proto --python_out=/tmp/stubs --grpc_python_out=/tmp/stubs /proto/*.proto \
+   && PYTHONPATH=/tmp/stubs python /work/idempotency.py host.docker.internal:18080 /certs'
+```
+
+The stub generation and imports were checked in the spike image; the call to a gateway was last run during the spike itself. The script prints the name of the sandbox it creates and leaves it running, so delete it afterwards.
+
 ## Known shortcuts
 
 - `allow_insecure_transport: true`: the middleware does not verify its caller.

@@ -39,9 +39,12 @@ with tracer.start_as_current_span("chat local-mock") as span:
                  "Authorization": "Bearer " + os.environ["LITELLM_API_KEY"]})
     with urlopen(request, timeout=20) as response:
         body = json.load(response)
-    usage = body.get("usage", {})
-    span.set_attribute("gen_ai.usage.input_tokens", usage.get("prompt_tokens", 0))
-    span.set_attribute("gen_ai.usage.output_tokens", usage.get("completion_tokens", 0))
+    usage = body.get("usage") or {}
+    # Only what the reply reports: a missing count must not look like zero.
+    for attribute, field in (("gen_ai.usage.input_tokens", "prompt_tokens"),
+                             ("gen_ai.usage.output_tokens", "completion_tokens")):
+        if type(usage.get(field)) is int:  # not bool
+            span.set_attribute(attribute, usage[field])
     print("RESULT", response.status, body["choices"][0]["message"]["content"])
     print("TRACE", format(span.get_span_context().trace_id, "032x"))
 provider.shutdown()

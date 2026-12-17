@@ -379,7 +379,9 @@ def measure(args, tag, started, offset, uncertainty, state):
     after_issue = [t for t in seen if t > issued_at]
     after_return = [t for t in seen if t > returned_at]
     print(f"recorder clock offset {offset:+.3f}s, known to within {uncertainty:.3f}s")
-    print(f"calls during lease: {before}")
+    # Counted from the final log, up to the revocation boundary: calls made
+    # between the pre-revocation read and the revocation itself belong here.
+    print(f"calls during lease: {len(seen) - len(after_issue)}")
     print(f"revocation command took {returned - issued:.2f}s")
     print(f"calls after revocation was issued: {len(after_issue)}")
     print(f"calls after revocation returned: {len(after_return)}")
