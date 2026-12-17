@@ -17,6 +17,7 @@ import argparse
 import json
 import subprocess
 import sys
+import tempfile
 import time
 
 GATEWAY = ["--gateway", "spike", "--workspace", "default"]
@@ -80,6 +81,38 @@ def recorder_identity():
             statuses[0]["restartCount"])
 
 
+class RecorderWatch:
+    """Watches recorder Pods for the whole measurement.
+
+    Snapshots cannot show a second Pod that came and went between them, and
+    such a Pod could have served a call that the counted log never saw. The
+    watch prints a UID for every Pod event, starting with the Pods that exist.
+    """
+
+    def __init__(self):
+        self.log = tempfile.TemporaryFile()
+        self.process = subprocess.Popen(
+            [*KUBECTL, "-n", "recorder", "get", "pods", "-l", "app=recorder", "--watch",
+             "-o", "jsonpath={.metadata.uid}{'\\n'}"],
+            stdout=self.log, stderr=subprocess.DEVNULL)
+
+    def only_saw(self, uid):
+        """True if the watch ran throughout and saw no Pod but this one."""
+        running = self.process.poll() is None
+        self.stop()
+        self.log.seek(0)
+        seen = set(self.log.read().decode().split())
+        return running and seen == {uid}
+
+    def stop(self):
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+
+
 def recorder_clock(pod):
     """Offset of the recorder Pod's clock from ours, and how well we know it.
 
@@ -116,6 +149,14 @@ def main():
     # Taken before the clock is read: the offset and the whole call history
     # are only valid for this one recorder container.
     run(*KUBECTL, "-n", "recorder", "rollout", "status", "deploy/recorder", "--timeout=120s")
+    watch = RecorderWatch()
+    try:
+        lease(args, watch)
+    finally:
+        watch.stop()
+
+
+def lease(args, watch):
     recorder = recorder_identity()
     offset, uncertainty = recorder_clock(recorder[0])
     started = time.time()
@@ -126,7 +167,8 @@ def main():
         "--from", "agent-runtime-agent:local", "--policy", args.policy,
         "--approval-mode", "manual", "--no-auto-providers", "--no-tty", "--detach",
         "--env", f"PROVIDER_URL={PROVIDER}", "--", PYTHON, "-c", WORKLOAD, tag)
-    state = {"delete_attempted": False, "delete_confirmed": False, "recorder": recorder}
+    state = {"delete_attempted": False, "delete_confirmed": False, "recorder": recorder,
+             "watch": watch}
 
     def cleanup():
         """Free the sandbox name. Returns an error message, or None."""
@@ -200,6 +242,9 @@ def measure(args, tag, started, offset, uncertainty, state):
     if recorder_identity() != state["recorder"] or seen[:before] != during:
         raise SystemExit("inconclusive: the recorder restarted or lost its log "
                          "during the run, so its call history is incomplete")
+    if not state["watch"].only_saw(state["recorder"][1]):
+        raise SystemExit("inconclusive: another recorder Pod existed during the run, or "
+                         "the Pod watch stopped, so some calls may not have been counted")
     # Compare on the recorder's clock. Subtracting the uncertainty, and the
     # recorder's rounding of each timestamp to the millisecond, counts a call
     # as "after" whenever it might have been.
