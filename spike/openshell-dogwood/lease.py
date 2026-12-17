@@ -217,10 +217,11 @@ def lease(args, watch):
             "--env", f"PROVIDER_URL={PROVIDER}", "--", PYTHON, "-c", WORKLOAD, tag)
     except BaseException:
         # The gateway may have accepted a create the CLI never confirmed. The
-        # name is unique to this run, so a sandbox holding it is this run's.
+        # random name makes another owner very unlikely, not impossible, so
+        # the operator is given the tag that proves it.
         print(f"create was not confirmed. If gateway {GATEWAY[1]} has a sandbox named "
-              f"{args.name}, it is this run's (the name is unique to the run): delete it.",
-              file=sys.stderr)
+              f"{args.name}, delete it only if its command ends with this run's tag, "
+              f"{tag}; otherwise leave it alone.", file=sys.stderr)
         raise
     state = {"delete_confirmed": False, "recorder": recorder,
              "watch": watch}
@@ -237,9 +238,12 @@ def lease(args, watch):
             # A timeout or a missing CLI raises instead of returning a status.
             return (f"cleanup did not finish, sandbox {args.name} may still exist: "
                     f"{type(failure).__name__}")
-        if done.returncode and "not found" in done.stderr.lower():
-            return None  # already gone, for instance after an unconfirmed delete
         if done.returncode:
+            # The sandbox may already be gone, for instance after a delete that
+            # was never confirmed. Believe that only from a listing that worked.
+            listed = run("openshell", "sandbox", "list", *GATEWAY, check=False)
+            if listed.returncode == 0 and args.name not in listed.stdout:
+                return None
             return (f"cleanup failed, sandbox {args.name} may still exist: "
                     f"{done.stderr.strip()[-300:]}")
         return None
