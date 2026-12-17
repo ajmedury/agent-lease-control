@@ -128,7 +128,9 @@ class RecorderWatch:
         """(uid, marker, ready) for each Pod event since the list. An event
         that is not about one ready Pod, such as an error, has ready False."""
         with open(self.path, "rb") as source:
-            lines = source.read().decode().split("\n")[:-1]  # drop a partial last line
+            # Split bytes first: a partly written last record may end inside a
+            # multibyte character, and only complete records are decoded.
+            lines = source.read().split(b"\n")[:-1]
         seen = []
         for line in lines:
             if not line.strip():
