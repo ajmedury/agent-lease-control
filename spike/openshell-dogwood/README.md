@@ -22,7 +22,7 @@ Everything here was run against OpenShell v0.1.13 (commit `507c41f`) on a single
 | `lease.py` | Stand-in lease controller: creates a sandbox, revokes it one of three ways, counts calls after revocation |
 | `idempotency.py` | Calls `CreateSandbox` over gRPC three times with one `request_id` |
 | `litellm.yaml`, `litellm-profile.yaml` | LiteLLM with one mock route, and its OpenShell provider profile (stage 4) |
-| `otlp-sink.yaml` | Local OTLP receiver that logs what the trace relay forwards |
+| `otlp-sink.yaml` | Local OTLP receiver that decodes and logs what the trace relay forwards |
 | `Dockerfile.otel-worker`, `traced-call.py` | Worker image with the OTLP exporter added, and a workload that makes one traced LiteLLM call |
 | `probes/` | Small workloads run inside sandboxes: policy probe, `mean` calls, the fail-closed pair, and the key check |
 
@@ -91,12 +91,14 @@ openshell profile import --gateway spike --workspace default -f litellm-profile.
 Then point the gateway's agent trace relay at a collector. For the local sink, with the base values first:
 
 ```sh
+docker build -f Dockerfile.otel-worker -t agent-runtime-agent:otel .
+kind load docker-image agent-runtime-agent:otel --name openshell-spike
 kubectl --context kind-openshell-spike apply -f otlp-sink.yaml
 helm --kube-context kind-openshell-spike upgrade openshell oci://quay.io/ai-openshell/charts/openshell \
   --version 0.1.13 -n openshell -f openshell-values.yaml -f openshell-values-relay-local.yaml
 ```
 
-The upgrade restarts the gateway, so restart the port-forward. Run `traced-call.py` in a sandbox made from the `Dockerfile.otel-worker` image with the `litellm` provider attached, then read the sink's log for the span and its `openshell.sandbox.id`. For Langfuse Cloud use `openshell-values-langfuse.yaml` in place of the local file.
+The upgrade restarts the gateway, so restart the port-forward. Run `traced-call.py` in a sandbox made from the `Dockerfile.otel-worker` image with the `litellm` provider attached, then read the sink's log. The sink runs on the same image, for its OTLP definitions, and logs resource attributes and span attributes separately: find the span by the trace ID `traced-call.py` prints, and check that `openshell.sandbox.id` under `resource_attributes` is the sandbox's real ID and not `spoofed-by-agent`. The sink used in the spike logged printable strings only; this decoding version was tested with a direct export, not through the relay. For Langfuse Cloud use `openshell-values-langfuse.yaml` in place of the local file.
 
 For Langfuse Cloud, create the `langfuse-otlp-headers` Secret in the gateway namespace yourself, from an interactive terminal, with one key `headers` holding `authorization=Basic <base64 of public:secret>`. Keep the keys out of shell history, values files and Git.
 

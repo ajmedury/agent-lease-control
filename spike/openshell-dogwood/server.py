@@ -76,7 +76,14 @@ def decide(config, operation):
             client.connect(SOCKET)
             client.sendall(json.dumps(request).encode())
             client.shutdown(socket.SHUT_WR)
-            answer = client.recv(16).decode().strip()
+            # A stream socket may deliver the verdict line in pieces.
+            answer = b""
+            while len(answer) < 16 and not answer.endswith(b"\n"):
+                chunk = client.recv(16 - len(answer))
+                if not chunk:
+                    break
+                answer += chunk
+            answer = answer.decode().strip()
     except OSError:
         return "error"
     return answer if answer in ("allow", "deny") else "error"

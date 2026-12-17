@@ -95,7 +95,7 @@ The counts compare two clocks: revocation was timed on the machine running the s
 
 Also measured:
 
-- **Idempotent create.** `CreateSandbox` with the same `request_id` returned the same sandbox ID and created one sandbox. The same ID with a different payload returned `FAILED_PRECONDITION`. This matches our replay and conflict rule. The CLI has no flag for the request ID; the spike used the raw gRPC API.
+- **Idempotent create.** `CreateSandbox` with the same `request_id` returned the same sandbox ID and created one sandbox. The same ID with a different payload returned `FAILED_PRECONDITION`. This matches our replay and conflict rule only for a retry that repeats the request ID. Our lifecycle contract keys replay on the resource key and keeps terminal keys; a retry of the same name with a fresh request ID, and reuse of a name after the sandbox ends, were not tested. The CLI has no flag for the request ID; the spike used the raw gRPC API.
 - **Direct bypass.** A process started in the workload Pod outside the sandbox process tree could not reach the provider's Service or Pod, cluster DNS, the Kubernetes API or the internet.
 
 What this establishes:
@@ -114,7 +114,7 @@ What this establishes:
 | What the worker holds | A placeholder (`openshell:resolve:env:…`), not the key |
 | A made-up key from the worker | Rejected by LiteLLM |
 | Agent trace relay to a local sink | One span arrived with no network rule for the sink in the sandbox policy |
-| Sandbox ID on the span | The real ID; a fake ID the worker set on itself was overwritten |
+| Sandbox ID on the span | The real ID arrived, and the fake ID the worker set on its resource appeared nowhere in the export |
 | Relay to Langfuse Cloud | The trace was confirmed visible in the Langfuse project |
 
 Limits:
@@ -133,7 +133,7 @@ Limits:
 | Passport, grant, JWKS | Per-sandbox tokens and credential injection | Passports are unnecessary for egress; brokers that verify them would need SPIFFE |
 | Guardrail Proxy enforcement | Supervisor network policy, credential injection, AWS SigV4 signing | Host, method, path and binary, not tool semantics |
 | Dogwood rules | Supervisor middleware | Works; the API is a research preview |
-| Idempotent `PUT` with replay | `request_id` with 24-hour replay | gRPC and SDKs, not our REST contract |
+| Idempotent `PUT` with replay | `request_id` with 24-hour replay | Keyed on the request ID, not the resource key; gRPC and SDKs, not our REST contract |
 | Tenants and roles | Workspaces with OIDC roles | Different auth model |
 | Transactional audit rows | OCSF events | Documented as best-effort |
 
