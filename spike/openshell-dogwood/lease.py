@@ -420,8 +420,11 @@ def measure(args, tag, started, clocks, state):
     # as "after" whenever it might have been.
     issued_at = issued + offset - uncertainty - RECORDER_ROUNDING
     returned_at = returned + offset - uncertainty - RECORDER_ROUNDING
-    after_issue = [t for t in seen if t > issued_at]
-    after_return = [t for t in seen if t > returned_at]
+    # Only calls that arrived after the pre-revocation read are candidates:
+    # that read was taken before the issue, so its calls precede it whatever
+    # the clocks say.
+    after_issue = [t for t in seen[before:] if t > issued_at]
+    after_return = [t for t in seen[before:] if t > returned_at]
     print(f"recorder clock offset {offset:+.3f}s, known to within {uncertainty:.3f}s")
     # Counted from the final log, up to the revocation boundary: calls made
     # between the pre-revocation read and the revocation itself belong here.

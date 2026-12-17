@@ -18,9 +18,12 @@ data:
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             try:
-                tag = json.loads(body).get("tag", "")
+                parsed = json.loads(body)
             except ValueError:
-                tag = ""
+                parsed = None
+            # Every request is logged, whatever its body: an array or a bare
+            # value has no tag, and must not stop the log line being written.
+            tag = parsed.get("tag", "") if isinstance(parsed, dict) else ""
             print(json.dumps({"t": round(time.time(), 3), "path": self.path, "tag": tag}), flush=True)
             out = b'{"mean":2.0}'
             self.send_response(200)

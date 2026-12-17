@@ -42,14 +42,33 @@ def request(seconds):
     )
 
 
+outcomes = []  # ("OK", sandbox id) or (status code name, "")
 for label, body in (("first", request(60)), ("identical retry", request(60)),
                     ("same id, different payload", request(61))):
     try:
         sandbox = stub.CreateSandbox(body, timeout=60).sandbox
         print(label, "-> OK id", sandbox.metadata.id)
+        outcomes.append(("OK", sandbox.metadata.id))
     except grpc.RpcError as error:
         print(label, "->", error.code().name, error.details()[:160])
-print(f"sandboxes named {name}:",
-      sum(s.metadata.name == name for s in stub.ListSandboxes(
-          api.ListSandboxesRequest(workspace_scope=dm.WorkspaceSelector(workspace="default")),
-          timeout=30).sandboxes))
+        outcomes.append((error.code().name, ""))
+count = sum(s.metadata.name == name for s in stub.ListSandboxes(
+    api.ListSandboxesRequest(workspace_scope=dm.WorkspaceSelector(workspace="default")),
+    timeout=30).sandboxes)
+print(f"sandboxes named {name}:", count)
+
+# The behaviour the spike measured. Anything else exits non-zero, so a rerun
+# shows a regression without anyone reading the lines above.
+first, retry, changed = outcomes
+problems = []
+if first[0] != "OK" or not first[1]:
+    problems.append("the first create did not return a sandbox ID")
+elif retry != first:
+    problems.append("the identical retry did not return the first sandbox's ID")
+if changed[0] != "FAILED_PRECONDITION":
+    problems.append("the changed payload was not refused with FAILED_PRECONDITION")
+if count != 1:
+    problems.append(f"{count} sandboxes carry this run's name, expected 1")
+if problems:
+    sys.exit("replay check failed: " + "; ".join(problems))
+print("replay check passed")
