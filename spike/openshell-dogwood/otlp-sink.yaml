@@ -29,7 +29,9 @@ data:
         return MessageToDict(any_value) if kind else None
 
     def attributes(items):
-        return {item.key: value(item.value) for item in items}
+        # A list of pairs, not a dict: a repeated key must stay visible, or a
+        # spoofed sandbox ID forwarded next to the real one would be hidden.
+        return [[item.key, value(item.value)] for item in items]
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -47,10 +49,14 @@ data:
                                "span_attributes": attributes(span.attributes)}
                               for scope in resource.scope_spans for span in scope.spans],
                 } for resource in request.resource_spans]
+                status = 200
             except Exception as error:
+                # Refuse what cannot be read, so a format mismatch shows up at
+                # the relay as a failed export, not a silent success.
                 entry["decode_error"] = type(error).__name__
+                status = 400
             print(json.dumps(entry), flush=True)
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Type", "application/x-protobuf")
             self.send_header("Content-Length", "0")
             self.end_headers()
