@@ -34,8 +34,10 @@ def chat(label, bearer):
             kind = json.loads(e.read().decode())["error"]["type"]
         except (ValueError, KeyError, TypeError):
             kind = ""
-        print("RESULT", label, e.code, kind or "no LiteLLM error type")
-        return e.code, str(kind)
+        # The type is response-controlled too, so only known values are kept.
+        kind = kind if kind in ("no_db_connection", "auth_error") else "other"
+        print("RESULT", label, e.code, kind)
+        return e.code, kind
 
 
 # The placeholder must work, because the supervisor swaps in the real key, and
@@ -49,6 +51,6 @@ if accepted[0] != 200:
 # with no database cannot look up an unknown key and answers 400
 # no_db_connection; with a database it answers 401 auth_error.
 if refused not in ((400, "no_db_connection"), (401, "auth_error")):
-    raise SystemExit(f"inconclusive: made-up key returned {refused[0]} {refused[1] or 'with no LiteLLM error type'}; "
+    raise SystemExit(f"inconclusive: made-up key returned {refused[0]} {refused[1]}; "
                      "expected LiteLLM to refuse the key")
 print("Placeholder accepted and made-up key refused.")

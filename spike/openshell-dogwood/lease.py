@@ -132,8 +132,16 @@ class RecorderWatch:
         return False
 
     def started(self, uid):
-        """True once the watch has listed the expected recorder Pod as ready."""
-        return self.wait_for(lambda seen, _marker, ready: seen == uid and ready == "True")
+        """True once the watch has listed the expected recorder Pod as ready.
+
+        That event is the baseline: the sandbox does not exist yet, so events
+        before it cannot affect the count and finished() ignores them.
+        """
+        is_ready = lambda seen, _marker, ready: seen == uid and ready == "True"
+        if not self.wait_for(is_ready):
+            return False
+        self.baseline = next(i for i, event in enumerate(self.events()) if is_ready(*event))
+        return True
 
     def finished(self, pod, uid, marker):
         """True if the watch ran to the end marker, saw no Pod but this one,
@@ -141,7 +149,7 @@ class RecorderWatch:
         run(*KUBECTL, "-n", "recorder", "annotate", "pod", pod,
             f"leasemarker={marker}", "--overwrite")
         caught_up = self.wait_for(lambda seen, mark, _ready: seen == uid and mark == marker)
-        events = self.events()
+        events = self.events()[self.baseline:]
         self.stop()
         return caught_up and all(seen == uid and ready == "True"
                                  for seen, _marker, ready in events)

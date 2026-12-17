@@ -37,12 +37,15 @@ data:
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             length = self.headers.get("Content-Length")
-            if length is None or not length.isdigit():
-                # Chunked or unframed bodies are not read here. Refuse them, or
-                # an unread export would parse as an empty request and get 200.
+            encoded = self.headers.get("Transfer-Encoding") is not None
+            if encoded or length is None or not length.isdigit():
+                # Transfer-encoded or unframed bodies are not read here. Refuse
+                # them, with or without a Content-Length, or an unread export
+                # would parse as an empty request and get 200.
                 print(json.dumps({"t": round(time.time(), 3), "path": self.path,
-                                  "refused": "no Content-Length"}), flush=True)
-                reply = Status(code=3, message="Content-Length is required").SerializeToString()
+                                  "refused": "unsupported framing"}), flush=True)
+                reply = Status(code=3, message="send an unencoded body with "
+                               "Content-Length").SerializeToString()
                 self.send_response(411)
                 self.send_header("Content-Type", "application/x-protobuf")
                 self.send_header("Content-Length", str(len(reply)))
