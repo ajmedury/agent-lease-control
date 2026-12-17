@@ -8,6 +8,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 PLACEHOLDER_PREFIX = "openshell:resolve:env:"
+MOCK_REPLY = "The mean is 4.0."  # the mock_response in litellm.yaml
 key = os.environ.get("LITELLM_API_KEY", "")
 is_placeholder = key.startswith(PLACEHOLDER_PREFIX)
 print("ENV is placeholder:", is_placeholder)
@@ -24,7 +25,10 @@ def chat(label, bearer):
                   headers={"Content-Type": "application/json", "Authorization": "Bearer " + bearer})
     try:
         with urlopen(req, timeout=20) as r:
-            print("RESULT", label, r.status, json.load(r)["choices"][0]["message"]["content"])
+            # The reply text is not printed either: it is response-controlled,
+            # and this request carried the real key upstream.
+            text = json.load(r)["choices"][0]["message"]["content"]
+            print("RESULT", label, r.status, "mock reply" if text == MOCK_REPLY else "other reply")
             return r.status, ""
     except HTTPError as e:
         # Only the status and error type are printed. On the placeholder call

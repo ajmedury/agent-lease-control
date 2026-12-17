@@ -85,8 +85,9 @@ def recorder_list():
     if len(pods) != 1:
         raise SystemExit(f"inconclusive: expected one recorder Pod, found {len(pods)}")
     statuses = pods[0].get("status", {}).get("containerStatuses") or []
-    if len(statuses) != 1 or not statuses[0].get("ready"):
-        raise SystemExit("inconclusive: the recorder Pod is not ready")
+    terminating = pods[0]["metadata"].get("deletionTimestamp")
+    if terminating or len(statuses) != 1 or not statuses[0].get("ready"):
+        raise SystemExit("inconclusive: the recorder Pod is not ready, or is being deleted")
     identity = (pods[0]["metadata"]["name"], pods[0]["metadata"]["uid"],
                 statuses[0]["restartCount"])
     return identity, listing["metadata"]["resourceVersion"]
@@ -140,7 +141,10 @@ class RecorderWatch:
                 if event["type"] == "BOOKMARK":
                     continue
                 pod = event["object"]
-                ready = event["type"] != "DELETED" and any(
+                # A Pod being deleted can stay Ready while its Service endpoint
+                # has already stopped taking connections.
+                ready = (event["type"] != "DELETED"
+                         and not pod["metadata"].get("deletionTimestamp")) and any(
                     c["type"] == "Ready" and c["status"] == "True"
                     for c in pod["status"].get("conditions", []))
                 seen.append((pod["metadata"]["uid"],
