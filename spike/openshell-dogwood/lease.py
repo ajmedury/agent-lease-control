@@ -81,28 +81,55 @@ def recorder_identity():
             statuses[0]["restartCount"])
 
 
+WATCH_TEMPLATE = "jsonpath={.metadata.uid} {.metadata.annotations.leasemarker}{'\\n'}"
+
+
 class RecorderWatch:
     """Watches recorder Pods for the whole measurement.
 
     Snapshots cannot show a second Pod that came and went between them, and
     such a Pod could have served a call that the counted log never saw. The
-    watch prints a UID for every Pod event, starting with the Pods that exist.
+    watch prints "<uid> <marker>" for every Pod event, starting with the Pods
+    that exist. started() and finished() tie it to the measurement: the first
+    waits for the initial listing, the second for a marker this run writes
+    onto the recorder Pod, which proves the watch had caught up.
     """
 
     def __init__(self):
         self.log = tempfile.TemporaryFile()
         self.process = subprocess.Popen(
             [*KUBECTL, "-n", "recorder", "get", "pods", "-l", "app=recorder", "--watch",
-             "-o", "jsonpath={.metadata.uid}{'\\n'}"],
+             "-o", WATCH_TEMPLATE],
             stdout=self.log, stderr=subprocess.DEVNULL)
 
-    def only_saw(self, uid):
-        """True if the watch ran throughout and saw no Pod but this one."""
-        running = self.process.poll() is None
-        self.stop()
+    def events(self):
+        """(uid, marker) for each Pod event printed so far."""
         self.log.seek(0)
-        seen = set(self.log.read().decode().split())
-        return running and seen == {uid}
+        lines = self.log.read().decode().split("\n")[:-1]  # drop a partial last line
+        return [(line.split(" ") + [""])[:2] for line in lines if line.strip()]
+
+    def wait_for(self, wanted, timeout=30):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self.process.poll() is not None:
+                return False
+            if any(wanted(uid, marker) for uid, marker in self.events()):
+                return True
+            time.sleep(0.2)
+        return False
+
+    def started(self, uid):
+        """True once the watch has listed the expected recorder Pod."""
+        return self.wait_for(lambda seen, _marker: seen == uid)
+
+    def finished(self, pod, uid, marker):
+        """True if the watch ran to the end marker and saw no Pod but this one."""
+        run(*KUBECTL, "-n", "recorder", "annotate", "pod", pod,
+            f"leasemarker={marker}", "--overwrite")
+        caught_up = self.wait_for(lambda seen, mark: seen == uid and mark == marker)
+        events = self.events()
+        self.stop()
+        return caught_up and all(seen == uid for seen, _marker in events)
 
     def stop(self):
         if self.process.poll() is None:
@@ -158,6 +185,9 @@ def main():
 
 def lease(args, watch):
     recorder = recorder_identity()
+    # No sandbox exists yet, so nothing can be miscounted before this point.
+    if not watch.started(recorder[1]):
+        raise SystemExit("inconclusive: the recorder Pod watch did not start")
     offset, uncertainty = recorder_clock(recorder[0])
     started = time.time()
     # A fresh tag per run, so recorder lines from an earlier sandbox of the
@@ -242,9 +272,9 @@ def measure(args, tag, started, offset, uncertainty, state):
     if recorder_identity() != state["recorder"] or seen[:before] != during:
         raise SystemExit("inconclusive: the recorder restarted or lost its log "
                          "during the run, so its call history is incomplete")
-    if not state["watch"].only_saw(state["recorder"][1]):
+    if not state["watch"].finished(state["recorder"][0], state["recorder"][1], tag):
         raise SystemExit("inconclusive: another recorder Pod existed during the run, or "
-                         "the Pod watch stopped, so some calls may not have been counted")
+                         "the Pod watch did not keep up, so some calls may not have been counted")
     # Compare on the recorder's clock. Subtracting the uncertainty, and the
     # recorder's rounding of each timestamp to the millisecond, counts a call
     # as "after" whenever it might have been.
