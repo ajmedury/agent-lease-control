@@ -103,6 +103,9 @@ def main():
 
     KUBECTL.extend(["--context", args.context])
 
+    # Taken before the clock is read: the offset and the whole call history
+    # are only valid for this one recorder container.
+    recorder = recorder_identity()
     offset, uncertainty = recorder_clock()
     started = time.time()
     # A fresh tag per run, so recorder lines from an earlier sandbox of the
@@ -112,7 +115,7 @@ def main():
         "--from", "agent-runtime-agent:local", "--policy", args.policy,
         "--approval-mode", "manual", "--no-auto-providers", "--no-tty", "--detach",
         "--env", f"PROVIDER_URL={PROVIDER}", "--", PYTHON, "-c", WORKLOAD, tag)
-    state = {"delete_attempted": False, "delete_confirmed": False}
+    state = {"delete_attempted": False, "delete_confirmed": False, "recorder": recorder}
 
     def cleanup():
         """Free the sandbox name. Returns an error message, or None."""
@@ -158,9 +161,11 @@ def measure(args, tag, started, offset, uncertainty, state):
     print(f"first call {first - (started + offset):.1f}s after create was issued")
 
     time.sleep(args.lease)
-    recorder = recorder_identity()
     during = calls(tag)
     before = len(during)
+    if recorder_identity() != state["recorder"] or not during:
+        raise SystemExit("inconclusive: the recorder restarted or lost its log "
+                         "during the lease, so its call history is incomplete")
     # The workload calls twice a second. If it has gone quiet, a zero after
     # revocation would say nothing about revocation.
     quiet = time.time() + offset - max(during)
@@ -181,7 +186,7 @@ def measure(args, tag, started, offset, uncertainty, state):
 
     time.sleep(20)
     seen = calls(tag)
-    if recorder_identity() != recorder or seen[:before] != during:
+    if recorder_identity() != state["recorder"] or seen[:before] != during:
         raise SystemExit("inconclusive: the recorder restarted or lost its log "
                          "during the run, so its call history is incomplete")
     # Compare on the recorder's clock. Subtracting the uncertainty, and the
