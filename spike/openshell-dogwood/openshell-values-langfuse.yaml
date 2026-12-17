@@ -1,0 +1,18 @@
+# Adds the agent trace relay to the spike gateway, exporting to Langfuse Cloud (US).
+# The auth header comes from the langfuse-otlp-headers Secret (key "headers"),
+# which holds one line: authorization=Basic <base64 of public:secret>.
+gatewayConfig:
+  openshell.gateway.otlp.agent:
+    enabled: true
+    endpoint: https://us.cloud.langfuse.com/api/public/otel
+    protocol: http/protobuf
+    headers_file: /etc/openshell/otlp-agent/headers
+server:
+  extraVolumes:
+    - name: otlp-agent-headers
+      secret:
+        secretName: langfuse-otlp-headers
+  extraVolumeMounts:
+    - name: otlp-agent-headers
+      mountPath: /etc/openshell/otlp-agent
+      readOnly: true

@@ -1,0 +1,192 @@
+# Local OTLP/HTTP sink for the spike: decodes each trace export and logs its
+# resource attributes and spans separately.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: otlp-sink
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sink
+  namespace: otlp-sink
+data:
+  sink.py: |
+    import json, math, time, zlib
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from google.protobuf.json_format import MessageToDict, MessageToJson
+    from google.rpc.status_pb2 import Status
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+
+    MAX_EXPORT = 2 * 1024 * 1024  # the relay's own limit on a forwarded request
+    PROTOBUF = "application/x-protobuf"
+    INVALID_ARGUMENT, RESOURCE_EXHAUSTED, NOT_FOUND = 3, 8, 5
+
+    def value(any_value):
+        kind = any_value.WhichOneof("value")
+        if kind == "double_value" and not math.isfinite(any_value.double_value):
+            return str(any_value.double_value)  # NaN and infinities are not valid JSON
+        if kind in ("string_value", "bool_value", "int_value", "double_value"):
+            return getattr(any_value, kind)
+        if kind == "bytes_value":
+            return any_value.bytes_value.hex()
+        return MessageToDict(any_value) if kind else None
+
+    def attributes(items):
+        # A list of pairs, not a dict: a repeated key must stay visible, or a
+        # spoofed sandbox ID forwarded next to the real one would be hidden.
+        return [[item.key, value(item.value)] for item in items]
+
+    def gunzip(data):
+        """The decompressed bytes, or None if the data is not valid gzip.
+        Returns early, with more than MAX_EXPORT bytes, once the output passes
+        that limit.
+
+        zlib's own gzip decoding is used because it is strict: it checks each
+        member's header, flags and checksums, and accepts nothing between or
+        after members. A body may be several members in a row. Input is fed
+        in small pieces, so the work is linear in the body however many
+        members it has, and one piece can inflate to about 1 MiB at most.
+        """
+        if not data:
+            return None  # no member at all
+        out, position = bytearray(), 0
+        while position < len(data):
+            inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            while not inflater.eof:
+                piece = data[position:position + 1024]
+                if not piece:
+                    return None  # the member is cut short
+                position += len(piece)
+                try:
+                    out += inflater.decompress(piece)
+                except zlib.error:
+                    return None
+                if len(out) > MAX_EXPORT:
+                    return bytes(out)
+            position -= len(inflater.unused_data)  # the next member starts here
+        return bytes(out)
+
+    class Handler(BaseHTTPRequestHandler):
+        def media(self):
+            return (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+
+        def reply(self, status, body=b"", content_type=PROTOBUF):
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            if status != 200:
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.end_headers()
+            self.wfile.write(body)
+
+        def refuse(self, status, code, reason):
+            """Every refusal is logged and carries a google.rpc.Status body, as
+            OTLP/HTTP expects, so the relay sees a failed export with a reason."""
+            print(json.dumps({"t": round(time.time(), 3), "path": self.path,
+                              "refused": reason}), flush=True)
+            error = Status(code=code, message=reason)
+            # OTLP/HTTP answers in the encoding of the request.
+            if self.media() == "application/json":
+                self.reply(status, MessageToJson(error).encode(), "application/json")
+            else:
+                self.reply(status, error.SerializeToString())
+
+        def do_POST(self):
+            # Each check mirrors what a real OTLP/HTTP collector would reject, so
+            # a relay that is misconfigured fails here as it would there.
+            if self.path.split("?", 1)[0] != "/v1/traces":  # the path, without any query
+                return self.refuse(404, NOT_FOUND, "not the OTLP traces route")
+            media = self.media()
+            if media != PROTOBUF:
+                return self.refuse(415, INVALID_ARGUMENT, "Content-Type must be " + PROTOBUF)
+            length = self.headers.get("Content-Length")
+            if (self.headers.get("Transfer-Encoding") is not None
+                    or length is None or not length.isdigit()):
+                # Not read here; an unread body would parse as an empty request.
+                return self.refuse(411, INVALID_ARGUMENT,
+                                   "send an unencoded body with Content-Length")
+            if int(length) > MAX_EXPORT:
+                return self.refuse(413, RESOURCE_EXHAUSTED, "export larger than the sink accepts")
+            body = self.rfile.read(int(length))
+            if len(body) != int(length):
+                # A prefix can still parse, even as an empty request.
+                return self.refuse(400, INVALID_ARGUMENT, "body shorter than Content-Length")
+            # The body is decoded as its Content-Encoding says, as a collector
+            # would: gzip is the one OTLP exporters use. Repeated header
+            # fields are one list, the same as a comma-separated value.
+            codings = [coding.strip().lower()
+                       for field in self.headers.get_all("Content-Encoding") or []
+                       for coding in field.split(",")]
+            codings = [coding for coding in codings if coding not in ("", "identity")]
+            if codings == ["gzip"]:
+                body = gunzip(body)
+                if body is None:
+                    return self.refuse(400, INVALID_ARGUMENT, "body is not valid gzip")
+                if len(body) > MAX_EXPORT:
+                    return self.refuse(413, RESOURCE_EXHAUSTED,
+                                       "export larger than the sink accepts")
+            elif codings:
+                return self.refuse(415, INVALID_ARGUMENT,
+                                   "Content-Encoding must be gzip or identity")
+            try:
+                request = ExportTraceServiceRequest.FromString(body)
+            except Exception as error:
+                return self.refuse(400, INVALID_ARGUMENT,
+                                   "not a valid OTLP trace request: " + type(error).__name__)
+            # Resource and span attributes are logged apart: the relay rewrites
+            # the sandbox ID on the resource only.
+            print(json.dumps({
+                "t": round(time.time(), 3), "path": self.path, "content_type": media,
+                "has_authorization": "Authorization" in self.headers, "bytes": len(body),
+                "resources": [{
+                    "resource_attributes": attributes(resource.resource.attributes),
+                    "spans": [{"trace_id": span.trace_id.hex(), "name": span.name,
+                               "span_attributes": attributes(span.attributes)}
+                              for scope in resource.scope_spans for span in scope.spans],
+                } for resource in request.resource_spans],
+            }), flush=True)
+            self.reply(200)
+
+        def log_message(self, *args):
+            pass
+
+    ThreadingHTTPServer(("0.0.0.0", 4318), Handler).serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sink
+  namespace: otlp-sink
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: sink}
+  template:
+    metadata:
+      labels: {app: sink}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: sink
+          # The otel worker image, for its OTLP protobuf definitions.
+          image: agent-runtime-agent:otel
+          imagePullPolicy: Never
+          command: ["/usr/local/bin/python3.12", "-u", "/sink/sink.py"]
+          ports: [{containerPort: 4318}]
+          readinessProbe:
+            tcpSocket: {port: 4318}
+          volumeMounts: [{name: code, mountPath: /sink}]
+      volumes:
+        - name: code
+          configMap: {name: sink}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sink
+  namespace: otlp-sink
+spec:
+  selector: {app: sink}
+  ports: [{port: 4318, targetPort: 4318}]

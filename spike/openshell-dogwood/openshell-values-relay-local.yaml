@@ -1,0 +1,7 @@
+# Adds the agent trace relay to the spike gateway, exporting to the local sink
+# from otlp-sink.yaml. Load after openshell-values.yaml.
+gatewayConfig:
+  openshell.gateway.otlp.agent:
+    enabled: true
+    endpoint: http://sink.otlp-sink.svc.cluster.local:4318
+    protocol: http/protobuf

@@ -1,0 +1,11 @@
+# Helm values for the spike gateway: sandboxes in their own namespace and the
+# Dogwood middleware registered without transport authentication (local only).
+server:
+  sandboxNamespace: agent-runtime-sandboxes
+gatewayConfig:
+  openshell.supervisor.middleware:
+    - name: dogwood
+      grpc_endpoint: http://dogwood-middleware.dogwood-middleware.svc.cluster.local:50051
+      allow_insecure_transport: true
+      max_payload_bytes: 65536
+      timeout: 2s

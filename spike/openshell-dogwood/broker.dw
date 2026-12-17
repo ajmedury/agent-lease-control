@@ -1,0 +1,2 @@
+permit(principal == Broker::Agent::"acme/a", action == Broker::Action::"mean", resource == Broker::Tool::"mean") when { context.argumentCount > 0 && context.argumentCount <= 3 };
+permit(principal == Broker::Agent::"acme/a", action == Broker::Action::"chat", resource == Broker::Model::"local-mock") when { context.argumentCount == 1 && context.modelAlias == "local-mock" && context.maxTokens <= 128 };
