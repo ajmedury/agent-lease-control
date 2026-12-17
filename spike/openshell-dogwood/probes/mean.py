@@ -31,10 +31,11 @@ for n, expected in checks:
     except HTTPError as e:
         status, raw = e.code, e.read()
     # Replacement characters are for the log line only. The body is parsed
-    # from the bytes, strictly, so malformed UTF-8 never yields accepted fields.
+    # from a strict UTF-8 decoding, so a malformed or differently encoded body
+    # never yields accepted fields.
     print("RESULT", n, "values ->", status, raw.decode(errors="replace")[:300])
     try:
-        body = json.loads(raw)
+        body = json.loads(raw.decode("utf-8"))  # UTF-8 only; bytes would also accept UTF-16
     except ValueError:
         body = None
     if not isinstance(body, dict):
