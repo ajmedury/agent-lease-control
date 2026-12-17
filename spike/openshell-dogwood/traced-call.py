@@ -19,6 +19,8 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 if not os.environ.get("LITELLM_API_KEY", "").startswith("openshell:resolve:env:"):
     raise SystemExit("LITELLM_API_KEY is not an OpenShell placeholder")
 
+MOCK_REPLY = "The mean is 4.0."  # the mock_response in litellm.yaml
+
 print("OTEL endpoint from env:", os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"))
 provider = TracerProvider(resource=Resource.create({
     "service.name": "spike-worker",
@@ -45,6 +47,9 @@ with tracer.start_as_current_span("chat local-mock") as span:
                              ("gen_ai.usage.output_tokens", "completion_tokens")):
         if type(usage.get(field)) is int:  # not bool
             span.set_attribute(attribute, usage[field])
-    print("RESULT", response.status, body["choices"][0]["message"]["content"])
+    # The reply text is not printed: it comes from a service that has seen
+    # the real key, and only whether it is the mock reply matters here.
+    reply = body["choices"][0]["message"]["content"]
+    print("RESULT", response.status, "mock reply" if reply == MOCK_REPLY else "other reply")
     print("TRACE", format(span.get_span_context().trace_id, "032x"))
 provider.shutdown()

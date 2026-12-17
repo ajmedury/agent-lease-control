@@ -49,6 +49,19 @@ data:
                 self.end_headers()
                 self.close_connection = True
                 return
+            media = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if media != "application/x-protobuf":
+                # The relay is configured for http/protobuf. A collector decodes
+                # by the declared type, so protobuf bytes under another label
+                # must not pass here either.
+                print(json.dumps({"t": round(time.time(), 3), "path": self.path,
+                                  "refused": "not application/x-protobuf"}), flush=True)
+                self.send_response(415)
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                return
             length = self.headers.get("Content-Length")
             encoded = self.headers.get("Transfer-Encoding") is not None
             if encoded or length is None or not length.isdigit():
