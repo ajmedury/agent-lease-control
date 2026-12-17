@@ -51,6 +51,16 @@ def run(*cmd, check=True, timeout=180):
     return done
 
 
+def sandbox_id(name):
+    """The gateway's ID for the sandbox holding this name, or "" if unknown."""
+    out = run("openshell", "sandbox", "get", *GATEWAY, name, check=False).stdout
+    for line in out.splitlines():
+        key, _, value = line.strip().partition(":")
+        if key.lower() == "id":
+            return value.strip()
+    return ""
+
+
 def calls(tag, pod):
     """Timestamps of the calls this run's workload made, from that Pod's log."""
     logs = run(*KUBECTL, "-n", "recorder", "logs", f"pod/{pod}", "--tail=-1").stdout
@@ -258,6 +268,15 @@ def measure(args, tag, started, offset, uncertainty, state):
             raise SystemExit("workload never reached the provider")
         time.sleep(1)
     first = calls(tag, state["recorder"][0])[0]
+    owner = {}
+    if args.mode == "pod":
+        # This run's tagged calls are arriving, so the sandbox and Pod that
+        # hold the name now are this run's. Pin both.
+        owner["sandbox"] = sandbox_id(args.name)
+        owner["pod"] = run(*KUBECTL, "-n", NAMESPACE, "get", "pod", f"default--{args.name}",
+                           "-o", "jsonpath={.metadata.uid}").stdout.strip()
+        if not owner["sandbox"] or not owner["pod"]:
+            raise SystemExit("inconclusive: could not identify this run's sandbox and Pod")
     print(f"first call {first - (started + offset):.1f}s after create was issued")
 
     time.sleep(args.lease)
@@ -283,8 +302,19 @@ def measure(args, tag, started, offset, uncertainty, state):
         run("openshell", "policy", "set", *GATEWAY, args.name,
             "--policy", args.deny_policy, "--wait")
     else:
-        run(*KUBECTL, "-n", NAMESPACE, "delete", "pod", f"default--{args.name}",
-            "--wait=false")
+        # Delete only the Pod seen while this run's sandbox held the name. The
+        # UID precondition makes the API server refuse a replacement Pod.
+        if sandbox_id(args.name) != owner["sandbox"]:
+            raise SystemExit("inconclusive: the sandbox name changed hands before revocation")
+        options = json.dumps({"kind": "DeleteOptions", "apiVersion": "v1",
+                              "preconditions": {"uid": owner["pod"]}})
+        done = subprocess.run(
+            [*KUBECTL, "delete", "--raw",
+             f"/api/v1/namespaces/{NAMESPACE}/pods/default--{args.name}", "-f", "-"],
+            input=options, capture_output=True, text=True, timeout=180)
+        if done.returncode:
+            raise SystemExit("inconclusive: the workload Pod was replaced or could not be "
+                             f"deleted: {done.stderr.strip()[-300:]}")
     returned = time.time()
 
     time.sleep(20)

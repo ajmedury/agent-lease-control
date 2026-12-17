@@ -45,11 +45,14 @@ These are the steps the spike followed, not a tested script. Use a dedicated kub
 
 ## Running the stages
 
+The `openshell` commands name the gateway registration `spike` and workspace `default`, as `lease.py` does. The kube context does not scope the OpenShell CLI, so do not rely on its active gateway.
+
 Stage 2, with the middleware attached for one agent:
 
 ```sh
 python make-policy.py policies/base.yaml broker.dw acme/a /tmp/policy-a.yaml
-openshell sandbox create --from agent-runtime-agent:local --policy /tmp/policy-a.yaml \
+openshell sandbox create --gateway spike --workspace default \
+  --from agent-runtime-agent:local --policy /tmp/policy-a.yaml \
   --env BROKER_URL=http://runtime-broker.agent-runtime-local.svc.cluster.local:8080 \
   --no-keep --no-tty -- /usr/local/bin/python3.12 -c "$(cat probes/mean.py)" 3 4
 ```
@@ -80,8 +83,9 @@ Then:
 kubectl --context kind-openshell-spike create namespace litellm
 kubectl --context kind-openshell-spike -n litellm create secret generic litellm-master-key --from-literal=key="sk-spike-$(openssl rand -hex 24)"
 kubectl --context kind-openshell-spike apply -f litellm.yaml
-openshell profile import -f litellm-profile.yaml
-# create provider "litellm" of type litellm-spike with LITELLM_API_KEY set from that Secret
+openshell profile import --gateway spike --workspace default -f litellm-profile.yaml
+# then, on the same gateway and workspace, create provider "litellm" of type
+# litellm-spike with LITELLM_API_KEY set from that Secret
 ```
 
 Then point the gateway's agent trace relay at a collector. For the local sink, with the base values first:
@@ -103,4 +107,4 @@ For Langfuse Cloud, create the `langfuse-otlp-headers` Secret in the gateway nam
 - The chat rule's token limit comes from sandbox config, not from the request.
 - Only `POST /tools/mean` and `POST /model/{alias}/converse` are mapped; every other request through the middleware is denied.
 - `lease.py` and `idempotency.py` assume the spike's gateway name, namespaces and port.
-- The fixes made after review were not rerun in a cluster, which was already torn down: explicit kube context, per-run recorder tags, clock-offset handling and sandbox cleanup in `lease.py`, the reworked probes, validation moved off the request path in `server.py`, and the commands above. They were syntax-checked, and the middleware's config checks and the key probe's failure path were exercised locally.
+- The fixes made after review were not rerun in a cluster, which was already torn down: explicit kube context, per-run recorder tags, clock-offset handling and sandbox cleanup in `lease.py`, the reworked probes, validation moved off the request path in `server.py`, and the commands above. They were syntax-checked, and the middleware's config checks and the key probe's failure path were exercised locally. The kubectl parts of `lease.py` (recorder identity, clock offset, call counting, the Pod watch with a transient second Pod, and the UID-guarded Pod delete) were then run against a separate throwaway kind cluster with the recorder deployed; its OpenShell calls were not, so no stage 3 scenario has been rerun end to end.

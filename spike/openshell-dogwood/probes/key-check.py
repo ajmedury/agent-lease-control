@@ -25,9 +25,18 @@ def chat(label, bearer):
     try:
         with urlopen(req, timeout=20) as r:
             print("RESULT", label, r.status, json.load(r)["choices"][0]["message"]["content"])
+            return r.status
     except HTTPError as e:
         print("RESULT", label, e.code, e.read().decode()[:200])
+        return e.code
 
 
-chat("placeholder from env", key)
-chat("made-up key", "sk-not-a-real-key")
+# The placeholder must work, because the supervisor swaps in the real key, and
+# a made-up key must be refused. Anything else is a failed check.
+accepted = chat("placeholder from env", key)
+refused = chat("made-up key", "sk-not-a-real-key")
+if accepted != 200:
+    raise SystemExit(f"placeholder call returned {accepted}; expected 200")
+if refused not in (400, 401, 403):
+    raise SystemExit(f"made-up key returned {refused}; expected a refusal")
+print("Placeholder accepted and made-up key refused.")
