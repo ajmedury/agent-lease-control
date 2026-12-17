@@ -239,11 +239,9 @@ def lease(args, watch):
             return (f"cleanup did not finish, sandbox {args.name} may still exist: "
                     f"{type(failure).__name__}")
         if done.returncode:
-            # The sandbox may already be gone, for instance after a delete that
-            # was never confirmed. Believe that only from a listing that worked.
-            listed = run("openshell", "sandbox", "list", *GATEWAY, check=False)
-            if listed.returncode == 0 and args.name not in listed.stdout:
-                return None
+            # Reported even if the sandbox is in fact already gone, as after a
+            # revocation delete that was never confirmed: a false warning is
+            # cheaper than a missed one.
             return (f"cleanup failed, sandbox {args.name} may still exist: "
                     f"{done.stderr.strip()[-300:]}")
         return None
