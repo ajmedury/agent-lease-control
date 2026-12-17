@@ -26,7 +26,9 @@ ENGINE = "/usr/local/bin/agent-dogwood-local"
 MAX_BODY = 65536
 CONTRACT = "openshell.supervisor-middleware.contract"
 HOOKS = "openshell.supervisor-middleware.http-hooks"
-AGENT = re.compile(r"[a-z0-9-]{1,63}/[a-z0-9-]{1,63}")
+# Same rule as dns_label in dogwood-local: no leading or trailing hyphen.
+LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+AGENT = re.compile(LABEL + "/" + LABEL)
 CONFIG_KEYS = {"agent", "source", "chat_max_tokens"}
 
 
@@ -34,8 +36,8 @@ def log(**fields):
     print(json.dumps(fields, sort_keys=True), flush=True)
 
 
-def check_config(config):
-    """Return an error string, or None when the config is usable."""
+def check_fields(config):
+    """Cheap shape checks, safe on the request path. Returns an error or None."""
     if not isinstance(config, dict) or set(config) - CONFIG_KEYS:
         return "config accepts only agent, source and chat_max_tokens"
     if not isinstance(config.get("agent"), str) or not AGENT.fullmatch(config["agent"]):
@@ -44,10 +46,20 @@ def check_config(config):
     if not isinstance(source, str) or not source:
         return "source must be Dogwood policy text"
     limit = config.get("chat_max_tokens", 128)
-    if not isinstance(limit, (int, float)) or limit != int(limit) or not 1 <= limit <= 512:
+    # bool is an int subclass; a YAML true must not pass as 1.
+    if (isinstance(limit, bool) or not isinstance(limit, (int, float))
+            or limit != int(limit) or not 1 <= limit <= 512):
         return "chat_max_tokens must be an integer from 1 to 512"
+    return None
+
+
+def check_config(config):
+    """Publish-time check: the shape checks plus the Dogwood validator."""
+    error = check_fields(config)
+    if error:
+        return error
     try:
-        done = subprocess.run([ENGINE, "validate"], input=source.encode(), timeout=5)
+        done = subprocess.run([ENGINE, "validate"], input=config["source"].encode(), timeout=5)
     except (OSError, subprocess.SubprocessError):
         return "Dogwood validator unavailable"
     if done.returncode != 0:
@@ -120,7 +132,9 @@ class Service(mw_grpc.SupervisorMiddlewareServicer, mw_grpc.HttpHooksServicer):
             log(decision=code, **record)
             return result
 
-        if check_config(config) is not None:
+        # The validator subprocess runs only in ValidateConfig. Here the
+        # evaluator itself rejects a bad source, which decide() reports as error.
+        if check_fields(config) is not None:
             yield finish("dogwood_invalid_config", denial("dogwood_invalid_config"))
             return
 

@@ -64,7 +64,7 @@ python lease.py policy lease-b policies/lease-allow.yaml --context "$ctx" --deny
 python lease.py pod    lease-c policies/lease-allow.yaml --context "$ctx"
 ```
 
-`--context` is required and is used for every kubectl call, including the Pod delete. Each run tags its recorder calls uniquely, so a name can be reused.
+`--context` is required and is used for every kubectl call, including the Pod delete. Each run tags its recorder calls uniquely and deletes its sandbox when it finishes, so a name can be reused. The script reads the recorder Pod's clock first and reports the offset it used; a call is counted as after revocation whenever the uncertainty allows it.
 
 Stage 4. `litellm.yaml` uses `imagePullPolicy: Never`, so load the image into the node first. The image is multi-architecture and `kind load docker-image` fails on it, so export one platform (use `linux/amd64` on an x86 host):
 
@@ -94,4 +94,4 @@ For Langfuse Cloud, create the `langfuse-otlp-headers` Secret in the gateway nam
 - The chat rule's token limit comes from sandbox config, not from the request.
 - Only `POST /tools/mean` and `POST /model/{alias}/converse` are mapped; every other request through the middleware is denied.
 - `lease.py` and `idempotency.py` assume the spike's gateway name, namespaces and port.
-- The fixes made after review (explicit kube context, per-run recorder tags, the reworked probes and these commands) were syntax-checked only; the spike cluster was already torn down.
+- The fixes made after review were not rerun in a cluster, which was already torn down: explicit kube context, per-run recorder tags, clock-offset handling and sandbox cleanup in `lease.py`, the reworked probes, validation moved off the request path in `server.py`, and the commands above. They were syntax-checked, and the middleware's config checks and the key probe's failure path were exercised locally.

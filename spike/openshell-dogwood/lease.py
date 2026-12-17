@@ -59,6 +59,24 @@ def calls(tag):
     return seen
 
 
+def recorder_clock():
+    """Offset of the recorder Pod's clock from ours, and how well we know it.
+
+    Call times are stamped by the recorder, revocation times by this machine.
+    Returns (offset, uncertainty) in seconds, where recorder = local + offset.
+    """
+    best = None
+    for _ in range(3):
+        sent = time.time()
+        out = run(*KUBECTL, "-n", "recorder", "exec", "deploy/recorder", "--",
+                  PYTHON, "-c", "import time; print(time.time())").stdout
+        received = time.time()
+        sample = (float(out.strip()) - (sent + received) / 2, (received - sent) / 2)
+        if best is None or sample[1] < best[1]:
+            best = sample
+    return best
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("delete", "policy", "pod"))
@@ -74,6 +92,7 @@ def main():
 
     KUBECTL.extend(["--context", args.context])
 
+    offset, uncertainty = recorder_clock()
     started = time.time()
     # A fresh tag per run, so recorder lines from an earlier sandbox of the
     # same name cannot stand in for this one.
@@ -82,12 +101,20 @@ def main():
         "--from", "agent-runtime-agent:local", "--policy", args.policy,
         "--approval-mode", "manual", "--no-auto-providers", "--no-tty", "--detach",
         "--env", f"PROVIDER_URL={PROVIDER}", "--", PYTHON, "-c", WORKLOAD, tag)
+    try:
+        measure(args, tag, started, offset, uncertainty)
+    finally:
+        # Policy and Pod modes leave the sandbox behind; free the name.
+        run("openshell", "sandbox", "delete", *GATEWAY, args.name, check=False)
+
+
+def measure(args, tag, started, offset, uncertainty):
     while not calls(tag):
         if time.time() - started > 120:
             raise SystemExit("workload never reached the provider")
         time.sleep(1)
     first = calls(tag)[0]
-    print(f"first call {first - started:.1f}s after create was issued")
+    print(f"first call {first - (started + offset):.1f}s after create was issued")
 
     time.sleep(args.lease)
     before = len(calls(tag))
@@ -104,14 +131,19 @@ def main():
 
     time.sleep(20)
     seen = calls(tag)
-    after_issue = [t for t in seen if t > issued]
-    after_return = [t for t in seen if t > returned]
+    # Compare on the recorder's clock. Subtracting the uncertainty counts a
+    # call as "after" whenever it might have been, so zero means zero.
+    issued_at = issued + offset - uncertainty
+    returned_at = returned + offset - uncertainty
+    after_issue = [t for t in seen if t > issued_at]
+    after_return = [t for t in seen if t > returned_at]
+    print(f"recorder clock offset {offset:+.3f}s, known to within {uncertainty:.3f}s")
     print(f"calls during lease: {before}")
     print(f"revocation command took {returned - issued:.2f}s")
     print(f"calls after revocation was issued: {len(after_issue)}")
     print(f"calls after revocation returned: {len(after_return)}")
     if after_issue:
-        print(f"last call {max(after_issue) - issued:.2f}s after issue")
+        print(f"last call {max(after_issue) - (issued + offset):.2f}s after issue")
     phase = run("openshell", "sandbox", "list", *GATEWAY, check=False).stdout
     print("sandbox list:", [line for line in phase.splitlines() if args.name in line] or "gone")
     pods = run(*KUBECTL, "-n", NAMESPACE, "get", "pods", "--no-headers", check=False).stdout

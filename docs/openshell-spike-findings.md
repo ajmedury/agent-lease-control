@@ -85,6 +85,8 @@ Limits:
 
 **Measured.** A workload called a recording provider twice a second through the middleware while a stand-in controller revoked it. One run per scenario.
 
+The counts compare two clocks: revocation was timed on the machine running the script, and calls were stamped by the provider's Pod. Both ran on one host, but the offset between them was not measured in these runs, so a call within that offset of the revocation could be on the wrong side of the line. `lease.py` now measures the offset and counts conservatively; the runs below predate that.
+
 | Scenario | Calls after revocation was issued | Notes |
 | --- | --- | --- |
 | Lease expiry by deleting the sandbox | 0 | Delete took 2.9 s |
@@ -144,7 +146,7 @@ What stays ours regardless: assignments, retained results, scheduled Booking job
 3. **Middleware authentication and stability.** Unauthenticated in the spike, and upstream says the contract will change.
 4. **Durable state.** Moving off DynamoDB gives up conditional writes with a pinned store identity and audit in the same transaction. Not examined.
 5. **Filesystem confinement.** Not proven under v0.1.13.
-6. **Statistical weight.** Every measurement is a single run on one node.
+6. **Statistical weight.** Every measurement is a single run on one node, and the stage 3 counts were taken across two unsynchronised clocks.
 
 ## Recommendation
 
