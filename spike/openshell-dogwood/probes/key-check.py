@@ -27,13 +27,15 @@ def chat(label, bearer):
             print("RESULT", label, r.status, json.load(r)["choices"][0]["message"]["content"])
             return r.status, ""
     except HTTPError as e:
-        body = e.read().decode()
-        print("RESULT", label, e.code, body[:200])
+        # Only the status and error type are printed. On the placeholder call
+        # the supervisor has swapped in the real key, and an error body could
+        # quote it back.
         try:
-            kind = json.loads(body)["error"]["type"]
+            kind = json.loads(e.read().decode())["error"]["type"]
         except (ValueError, KeyError, TypeError):
             kind = ""
-        return e.code, kind
+        print("RESULT", label, e.code, kind or "no LiteLLM error type")
+        return e.code, str(kind)
 
 
 # The placeholder must work, because the supervisor swaps in the real key, and
