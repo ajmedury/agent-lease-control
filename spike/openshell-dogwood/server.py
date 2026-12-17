@@ -140,6 +140,11 @@ class Service(mw_grpc.SupervisorMiddlewareServicer, mw_grpc.HttpHooksServicer):
 
         chat = re.fullmatch(r"/model/([^/]+)/converse", target.path)
         if target.method == "POST" and chat:
+            # KNOWN LIMIT, kept as measured: the chat body is not inspected.
+            # The broker counts one argument per message, so a conversation of
+            # any length is decided here as if it had one message, and the
+            # token limit is the configured one, not the request's. A real
+            # adapter must read the body, as the mean branch below does.
             verdict = decide(config, {
                 "operation": "chat",
                 "argument_count": 1,

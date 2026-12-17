@@ -25,6 +25,9 @@ request_id = str(uuid.uuid4())
 # A fresh name per invocation, so a sandbox left by an earlier run cannot turn
 # the first create into a name conflict or be counted as this run's.
 name = "idem-" + request_id[:8]
+# Printed first, so the sandbox can be found and deleted even if a later call
+# or the port-forward fails.
+print("sandbox name for this run:", name, flush=True)
 
 
 def request(seconds):

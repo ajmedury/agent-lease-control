@@ -42,9 +42,11 @@ accepted = chat("placeholder from env", key)
 refused = chat("made-up key", "sk-not-a-real-key")
 if accepted[0] != 200:
     raise SystemExit(f"placeholder call returned {accepted[0]}; expected 200")
-# A refusal must be about the key. LiteLLM with no database cannot look up an
-# unknown key and says so with 400 no_db_connection; with one it answers 401.
-key_refused = refused[0] in (401, 403) or refused == (400, "no_db_connection")
-if not key_refused:
-    raise SystemExit(f"made-up key returned {refused[0]} {refused[1]}; expected a key refusal")
+# The refusal must come from LiteLLM and be about the key. OpenShell's own
+# denials are also 403s, but their body has no LiteLLM error type. LiteLLM
+# with no database cannot look up an unknown key and answers 400
+# no_db_connection; with a database it answers 401 auth_error.
+if refused not in ((400, "no_db_connection"), (401, "auth_error")):
+    raise SystemExit(f"inconclusive: made-up key returned {refused[0]} {refused[1] or 'with no LiteLLM error type'}; "
+                     "expected LiteLLM to refuse the key")
 print("Placeholder accepted and made-up key refused.")

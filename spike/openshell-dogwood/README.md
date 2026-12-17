@@ -104,7 +104,7 @@ For Langfuse Cloud, create the `langfuse-otlp-headers` Secret in the gateway nam
 
 - `allow_insecure_transport: true`: the middleware does not verify its caller.
 - `grpcio` and `grpcio-tools` are unpinned in the `Dockerfile`.
-- The chat rule's token limit comes from sandbox config, not from the request.
+- The chat request body is not inspected. The token limit comes from sandbox config, and the argument count is fixed at 1 although the broker counts one argument per message, so a longer conversation is decided as if it had one message.
 - Only `POST /tools/mean` and `POST /model/{alias}/converse` are mapped; every other request through the middleware is denied.
 - `lease.py` and `idempotency.py` assume the spike's gateway name, namespaces and port.
 - The fixes made after review were not rerun in a cluster, which was already torn down: explicit kube context, per-run recorder tags, clock-offset handling and sandbox cleanup in `lease.py`, the reworked probes, validation moved off the request path in `server.py`, and the commands above. They were syntax-checked, and the middleware's config checks and the key probe's failure path were exercised locally. The kubectl parts of `lease.py` (recorder identity, clock offset, call counting, the Pod watch with a transient second Pod, and the UID-guarded Pod delete) were then run against a separate throwaway kind cluster with the recorder deployed; its OpenShell calls were not, so no stage 3 scenario has been rerun end to end.

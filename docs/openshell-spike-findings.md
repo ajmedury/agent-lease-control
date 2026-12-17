@@ -77,7 +77,7 @@ What this establishes:
 Limits:
 
 - The middleware was registered with `allow_insecure_transport`, so it could not tell OpenShell from any other client. Validating OpenShell's EdDSA token over TLS was not done.
-- The worker never sends a max-token value, so the chat rule checked a number from the sandbox config, not the real request.
+- The middleware does not read the chat request body. The worker never sends a max-token value, so the chat rule checked a number from the sandbox config, and the argument count was fixed at 1 where the broker counts one per message. The stage 2 chat result therefore shows that the model alias and agent were checked, not the size of the conversation.
 - The mock broker does not log requests, so "denied calls never reached the broker" rests on the supervisor's 403s, not on a count.
 - Only `mean` and chat are mapped. Web search is not.
 
