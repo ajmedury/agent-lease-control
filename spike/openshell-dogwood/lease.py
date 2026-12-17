@@ -30,7 +30,7 @@ NAMESPACE = "agent-runtime-sandboxes"
 PROVIDER = "http://recorder.recorder.svc.cluster.local:8080"
 PYTHON = "/usr/local/bin/python3.12"
 LIVE_WINDOW = 3.0  # seconds; the workload calls every 0.5 s
-CLOCK_STEP_TOLERANCE = 0.05  # seconds of wall-clock drift against the monotonic clock
+CLOCK_STEP_TOLERANCE = 0.05  # seconds the wall clock may move against the monotonic clock
 RECORDER_ROUNDING = 0.0005  # recorder.yaml logs round(time.time(), 3)
 RECORDER_PODS = "/api/v1/namespaces/recorder/pods?labelSelector=app%3Drecorder"
 KUBECTL = ["kubectl"]  # main() appends the required --context
@@ -59,14 +59,13 @@ def run(*cmd, check=True, timeout=180):
 
 
 def calls(tag, pod):
-    """Timestamps of the calls this run's workload made, from that Pod's log.
+    """This run's calls from that Pod's log, as (timestamp, workload process).
 
-    Exits as inconclusive if more than one workload process made them: the
-    sandbox's Pod was then restarted or replaced, and a measurement must not
-    be pieced together from two workloads.
+    Each workload process tags its calls with an ID of its own, so a
+    restarted or replaced workload is told apart from the original.
     """
     logs = run(*KUBECTL, "-n", "recorder", "logs", f"pod/{pod}", "--tail=-1").stdout
-    seen, processes = [], set()
+    seen = []
     for line in logs.splitlines():
         try:
             entry = json.loads(line)
@@ -74,12 +73,37 @@ def calls(tag, pod):
             continue
         logged = entry.get("tag") if isinstance(entry, dict) else None
         if isinstance(logged, str) and logged.startswith(tag + "/"):
-            seen.append(entry["t"])
-            processes.add(logged)
-    if len(processes) > 1:
-        raise SystemExit("inconclusive: more than one workload process made this run's "
-                         "calls, so the sandbox's Pod was restarted or replaced")
+            seen.append((entry["t"], logged))
     return seen
+
+
+class LocalClock:
+    """This machine's time for the whole run.
+
+    Read from the monotonic clock, anchored once to the wall clock, so a step
+    in the wall clock cannot move the revocation boundary. A step that moved
+    this machine's clock and the recorder's together, as can happen when both
+    run on one host, then shows up as a change in the measured offset. check()
+    also samples how far the wall clock has moved against this one; the worst
+    movement seen is added to the uncertainty used to classify calls.
+    """
+
+    def __init__(self):
+        self.wall, self.monotonic = time.time(), time.monotonic()
+        self.worst = 0.0
+
+    def now(self):
+        return self.wall + (time.monotonic() - self.monotonic)
+
+    def check(self):
+        moved = time.time() - self.now()
+        self.worst = max(self.worst, abs(moved))
+        if abs(moved) > CLOCK_STEP_TOLERANCE:
+            raise SystemExit(f"inconclusive: this machine's clock stepped by {moved:+.3f}s "
+                             "during the run")
+
+
+CLOCK = LocalClock()
 
 
 def recorder_list():
@@ -173,8 +197,8 @@ class RecorderWatch:
         return seen
 
     def wait_for(self, wanted, timeout=30):
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             if self.process.poll() is not None:
                 return False
             if any(wanted(*event) for event in self.events()):
@@ -219,11 +243,12 @@ def recorder_clock(pod):
     """
     probes = []
     for _ in range(3):
-        sent = time.time()
+        sent = CLOCK.now()
         out = run(*KUBECTL, "-n", "recorder", "exec", f"pod/{pod}", "--",
                   PYTHON, "-c", "import time; print(time.time())").stdout
-        received = time.time()
+        received = CLOCK.now()
         probes.append((float(out.strip()) - (sent + received) / 2, (received - sent) / 2))
+    CLOCK.check()
     return probes
 
 
@@ -288,8 +313,7 @@ def lease(args, watch, recorder):
     if clock_bound(clocks) is None:
         raise SystemExit("inconclusive: the recorder's clock offset changed while it "
                          "was being measured")
-    started = time.time()
-    monotonic_start = time.monotonic()
+    started = CLOCK.now()
     # A fresh tag per run, so recorder lines from an earlier sandbox of the
     # same name cannot stand in for this one.
     tag = f"{args.name}-{uuid.uuid4().hex}"
@@ -307,7 +331,7 @@ def lease(args, watch, recorder):
               f"{tag}; otherwise leave it alone.", file=sys.stderr)
         raise
     state = {"delete_confirmed": False, "recorder": recorder,
-             "watch": watch, "monotonic_start": monotonic_start}
+             "watch": watch}
 
     def cleanup():
         """Free the sandbox name. Returns an error message, or None."""
@@ -344,32 +368,35 @@ def lease(args, watch, recorder):
 def measure(args, tag, started, clocks, state):
     """Run the lease and revocation. Records in state when this run's own
     revocation delete was confirmed, so cleanup does not repeat it."""
-    # The first non-empty read is kept as the baseline, not read again: it
-    # holds the earliest calls this run ever saw.
     offset, uncertainty = clock_bound(clocks)
     owner = {}
     if args.mode == "pod":
         # The name is unique to this run, so the Pod under it is this run's.
         # Its UID is pinned before any call is accepted as the baseline, and
-        # the delete below carries it as a precondition. calls() separately
-        # refuses a log written by more than one workload process, so the
-        # calls counted and the Pod deleted belong to one workload.
-        while not owner.get("pod"):
-            if time.monotonic() - state["monotonic_start"] > 120:
-                raise SystemExit("inconclusive: could not identify this run's workload Pod")
+        # the delete below carries it as a precondition. Calls before
+        # revocation must also come from one workload process, so the calls
+        # counted and the Pod deleted belong to one workload.
+        while True:
             found = run(*KUBECTL, "-n", NAMESPACE, "get", "pod", f"default--{args.name}",
                         "-o", "jsonpath={.metadata.uid}", check=False)
             owner["pod"] = found.stdout.strip() if found.returncode == 0 else ""
-            if not owner["pod"]:
-                time.sleep(1)
+            if owner["pod"]:
+                break
+            # The deadline is tested only after a failed lookup, so a slow but
+            # successful create still gets its one try.
+            if CLOCK.now() - started > 120:
+                raise SystemExit("inconclusive: could not identify this run's workload Pod")
+            time.sleep(1)
+    # The first non-empty read is kept as the baseline, not read again: it
+    # holds the earliest calls this run ever saw.
     initial = calls(tag, state["recorder"][0])
     while not initial:
-        if time.monotonic() - state["monotonic_start"] > 120:
+        if CLOCK.now() - started > 120:
             raise SystemExit("workload never reached the provider")
         time.sleep(1)
         initial = calls(tag, state["recorder"][0])
-    first = initial[0]
-    print(f"first call {first - (started + offset):.1f}s after create was issued")
+    process = initial[0][1]
+    print(f"first call {initial[0][0] - (started + offset):.1f}s after create was issued")
 
     time.sleep(args.lease)
     # The offset is measured again here and after the observation window. A
@@ -387,16 +414,22 @@ def measure(args, tag, started, clocks, state):
             or during[:len(initial)] != initial):
         raise SystemExit("inconclusive: the recorder restarted or lost its log "
                          "during the lease, so its call history is incomplete")
+    if any(caller != process for _, caller in during):
+        raise SystemExit("inconclusive: more than one workload process called during the "
+                         "lease, so the sandbox's Pod was restarted or replaced")
     # The workload calls twice a second. If it has gone quiet, a zero after
     # revocation would say nothing about revocation.
     # Use the oldest the last call could be, so an uncertain clock cannot make
     # a silent workload look live.
-    quiet = time.time() + offset - max(during) + uncertainty + RECORDER_ROUNDING
+    last_before = max(t for t, _ in during)
+    quiet = CLOCK.now() + offset - last_before + uncertainty + RECORDER_ROUNDING
     if quiet > LIVE_WINDOW:
         raise SystemExit(f"inconclusive: workload may have last called {quiet:.1f}s "
                          "before revocation")
-    last_before = max(during)
-    issued = time.time()
+    # The wall clock is sampled against the local clock at both revocation
+    # boundaries, not only at the ends of the run.
+    CLOCK.check()
+    issued = CLOCK.now()
     if args.mode == "delete":
         run("openshell", "sandbox", "delete", *GATEWAY, args.name)
         state["delete_confirmed"] = True
@@ -415,7 +448,8 @@ def measure(args, tag, started, clocks, state):
         if done.returncode:
             raise SystemExit("inconclusive: the workload Pod was replaced or could not be "
                              f"deleted: {done.stderr.strip()[-300:]}")
-    returned = time.time()
+    returned = CLOCK.now()
+    CLOCK.check()
 
     time.sleep(20)
     seen = calls(tag, state["recorder"][0])
@@ -431,24 +465,8 @@ def measure(args, tag, started, clocks, state):
         raise SystemExit("inconclusive: the recorder's clock offset changed during the "
                          "run, so calls cannot be placed before or after revocation")
     offset, uncertainty = clock_bound(clocks)
-    # The offset check cannot see a step that moved this machine's clock and
-    # the recorder's together, as can happen when both run on one host. The
-    # wall clock is therefore also compared with the monotonic clock over the
-    # whole run; a step in between would misplace the revocation boundary.
-    stepped = (time.time() - started) - (time.monotonic() - state["monotonic_start"])
-    if abs(stepped) > CLOCK_STEP_TOLERANCE:
-        raise SystemExit(f"inconclusive: this machine's clock stepped by {stepped:+.3f}s "
-                         "during the run")
-    # The liveness check above used the bound known then. The final bound can
-    # be wider, so the check is repeated with it, as of the moment of issue.
-    # It uses the latest call known to precede the issue: the last one read
-    # before it, or a later one the final bound still places before it.
-    proven_before = issued + offset - uncertainty - RECORDER_ROUNDING
-    last_before = max([last_before] + [t for t in seen if t <= proven_before])
-    quiet = issued + offset - last_before + uncertainty + RECORDER_ROUNDING
-    if quiet > LIVE_WINDOW:
-        raise SystemExit(f"inconclusive: under the final clock bound the workload may "
-                         f"have last called {quiet:.1f}s before revocation")
+    # Wall-clock movement small enough to be tolerated still widens the bound.
+    uncertainty += CLOCK.worst
     # Compare on the recorder's clock. Subtracting the uncertainty, and the
     # recorder's rounding of each timestamp to the millisecond, counts a call
     # as "after" whenever it might have been.
@@ -456,13 +474,28 @@ def measure(args, tag, started, clocks, state):
     returned_at = returned + offset - uncertainty - RECORDER_ROUNDING
     # Only calls that arrived after the pre-revocation read are candidates:
     # that read was taken before the issue, so its calls precede it whatever
-    # the clocks say.
-    after_issue = [t for t in seen[before:] if t > issued_at]
-    after_return = [t for t in seen[before:] if t > returned_at]
+    # the clocks say. Calls by any other workload process are kept apart: a
+    # replacement that still reaches the provider is a result, not noise.
+    later = [t for t, caller in seen[before:] if caller == process]
+    replacement = [t for t, caller in seen[before:] if caller != process]
+    if any(t <= issued_at for t in replacement):
+        raise SystemExit("inconclusive: a second workload process called before "
+                         "revocation is known to have been issued")
+    # The liveness check above used the bound known then. The final bound can
+    # be wider, so the check is repeated with it, as of the moment of issue.
+    # It uses the latest call known to precede the issue: the last one read
+    # before it, or a later one the final bound still places before it.
+    last_before = max([last_before] + [t for t in later if t <= issued_at])
+    quiet = issued + offset - last_before + uncertainty + RECORDER_ROUNDING
+    if quiet > LIVE_WINDOW:
+        raise SystemExit(f"inconclusive: under the final clock bound the workload may "
+                         f"have last called {quiet:.1f}s before revocation")
+    after_issue = [t for t in later if t > issued_at]
+    after_return = [t for t in later if t > returned_at]
     print(f"recorder clock offset {offset:+.3f}s, known to within {uncertainty:.3f}s")
     # Counted from the final log, up to the revocation boundary: calls made
     # between the pre-revocation read and the revocation itself belong here.
-    print(f"calls during lease: {len(seen) - len(after_issue)}")
+    print(f"calls during lease: {before + len(later) - len(after_issue)}")
     print(f"revocation command took {returned - issued:.2f}s")
     # KNOWN LIMIT: there is no control workload. Calls also stop if the path
     # to the recorder fails for another reason while revocation is in flight,
@@ -472,6 +505,8 @@ def measure(args, tag, started, clocks, state):
     print(f"calls after revocation returned: {len(after_return)}")
     if after_issue:
         print(f"last call {max(after_issue) - (issued + offset):.2f}s after issue")
+    print(f"calls by a replacement workload after revocation was issued: {len(replacement)}"
+          f" (after it returned: {sum(t > returned_at for t in replacement)})")
     # A failed query is "unknown", not "gone": empty output proves nothing then.
     listed = run("openshell", "sandbox", "list", *GATEWAY, check=False)
     if listed.returncode:
