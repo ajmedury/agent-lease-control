@@ -54,10 +54,10 @@ python make-policy.py policies/base.yaml broker.dw acme/a /tmp/policy-a.yaml
 openshell sandbox create --gateway spike --workspace default \
   --from agent-runtime-agent:local --policy /tmp/policy-a.yaml \
   --env BROKER_URL=http://runtime-broker.agent-runtime-local.svc.cluster.local:8080 \
-  --no-keep --no-tty -- /usr/local/bin/python3.12 -c "$(cat probes/mean.py)" 3 4
+  --no-keep --no-tty -- /usr/local/bin/python3.12 -c "$(cat probes/mean.py)" 3=allow 4=deny
 ```
 
-The trailing `3 4` are the value counts to send. With `broker.dw` capping `mean` at three values, expect a 200 for 3 and a 403 `dogwood_deny` for 4. With no counts the probe makes no calls.
+Each trailing argument is a value count and the outcome to expect. With `broker.dw` capping `mean` at three values, 3 values must be allowed and 4 must be denied by the middleware as `dogwood_deny`. The probe exits non-zero on any mismatch, and with no arguments. For an agent the policy does not cover, pass `3=deny 4=deny`. `probes/twice.py` checks the fail-closed case the same way: stop the middleware within 35 seconds of its first call; exit 1 means the call got through, exit 2 that the run was inconclusive. Both probes were rewritten after the spike to check their own results, and were tested against a fake broker only.
 
 Stage 3, after `kubectl --context kind-openshell-spike apply -f recorder.yaml`:
 

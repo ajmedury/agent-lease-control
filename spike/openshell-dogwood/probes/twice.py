@@ -1,15 +1,49 @@
-import json, os, time
+"""Stage 2 probe: the hook fails closed when the middleware stops.
+
+Makes one call, waits 35 s for the operator to stop the middleware, then
+calls again. Passes only if the first call succeeded and the second was
+refused because the middleware could not be reached. Exit 1 means the check
+failed; exit 2 means it was inconclusive.
+"""
+import json, os, sys, time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+
 def call(tag):
+    """Returns (status, body dict), or (None, {}) on a connection error."""
     req = Request(os.environ["BROKER_URL"] + "/tools/mean", data=b'{"values":[1,2,3]}', headers={"Content-Type": "application/json"})
     try:
         with urlopen(req, timeout=15) as r:
-            print("RESULT", tag, r.status, r.read().decode(), flush=True)
+            status, text = r.status, r.read().decode()
     except HTTPError as e:
-        print("RESULT", tag, e.code, e.read().decode()[:260], flush=True)
+        status, text = e.code, e.read().decode()
     except (URLError, OSError) as e:
         print("RESULT", tag, "connection error", e, flush=True)
-call("middleware up")
+        return None, {}
+    print("RESULT", tag, status, text[:260], flush=True)
+    try:
+        body = json.loads(text)
+    except ValueError:
+        body = None
+    return status, body if isinstance(body, dict) else {}
+
+
+def stop(code, message):
+    print(message, file=sys.stderr)
+    sys.exit(code)
+
+
+if call("middleware up") != (200, {"mean": 2.0}):
+    stop(2, "inconclusive: the call did not succeed while the middleware was up")
 time.sleep(35)
-call("middleware down")
+status, body = call("middleware down")
+if status is None:
+    # The call never got an answer, so it says nothing about the hook.
+    stop(2, "inconclusive: the second call failed to connect")
+if status == 200:
+    stop(1, "failed: the call still reached the broker with the middleware down")
+if status != 403 or body.get("error") != "middleware_failed":
+    stop(2, "inconclusive: the second call was refused, but not as a middleware "
+            "failure; was the middleware stopped in time?")
+print("fail-closed probe passed")
