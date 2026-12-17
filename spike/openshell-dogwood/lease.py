@@ -59,13 +59,20 @@ def run(*cmd, check=True, timeout=180):
 
 
 def calls(tag, pod):
-    """This run's calls from that Pod's log, as (timestamp, workload process).
+    """This run's calls from that Pod's log, as (timestamp, workload process)."""
+    return read_log(tag, pod)[0]
+
+
+def read_log(tag, pod):
+    """This run's calls, and the times of requests nobody can be blamed for.
 
     Each workload process tags its calls with an ID of its own, so a
-    restarted or replaced workload is told apart from the original.
+    restarted or replaced workload is told apart from the original. The
+    recorder logs a request whose tag it could not read as unidentified; one
+    of those may be this run's, so their times are returned too.
     """
     logs = run(*KUBECTL, "-n", "recorder", "logs", f"pod/{pod}", "--tail=-1").stdout
-    seen = []
+    seen, unidentified = [], []
     for line in logs.splitlines():
         if not line.strip():
             continue
@@ -76,10 +83,15 @@ def calls(tag, pod):
             # a call of this run's, so it is not skipped.
             raise SystemExit("inconclusive: the recorder's log has a line that is not "
                              "one JSON entry, so a call may be missing from the count")
-        logged = entry.get("tag") if isinstance(entry, dict) else None
+        if not isinstance(entry, dict):
+            raise SystemExit("inconclusive: the recorder's log has a line that is not "
+                             "one JSON entry, so a call may be missing from the count")
+        logged = entry.get("tag")
         if isinstance(logged, str) and logged.startswith(tag + "/"):
             seen.append((entry["t"], logged))
-    return seen
+        elif entry.get("unidentified"):
+            unidentified.append(entry["t"])
+    return seen, unidentified
 
 
 class LocalClock:
@@ -457,7 +469,7 @@ def measure(args, tag, started, clocks, state):
     CLOCK.check()
 
     time.sleep(20)
-    seen = calls(tag, state["recorder"][0])
+    seen, unidentified = read_log(tag, state["recorder"][0])
     if recorder_identity() != state["recorder"] or seen[:before] != during:
         raise SystemExit("inconclusive: the recorder restarted or lost its log "
                          "during the run, so its call history is incomplete")
@@ -472,6 +484,11 @@ def measure(args, tag, started, clocks, state):
     offset, uncertainty = clock_bound(clocks)
     # Wall-clock movement small enough to be tolerated still widens the bound.
     uncertainty += CLOCK.worst
+    # A request the recorder could not attribute, at any time this run's
+    # sandbox may have existed, could be one of this run's calls.
+    if any(t >= started + offset - uncertainty - RECORDER_ROUNDING for t in unidentified):
+        raise SystemExit("inconclusive: a request reached the recorder during the run "
+                         "without a readable tag, so it may be an uncounted call")
     # Compare on the recorder's clock. Subtracting the uncertainty, and the
     # recorder's rounding of each timestamp to the millisecond, counts a call
     # as "after" whenever it might have been.
