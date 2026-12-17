@@ -48,9 +48,9 @@ def run(*cmd, check=True, timeout=180):
     return done
 
 
-def calls(tag):
-    """Timestamps of the provider's recorded calls for this sandbox."""
-    logs = run(*KUBECTL, "-n", "recorder", "logs", "deploy/recorder", "--tail=-1").stdout
+def calls(tag, pod):
+    """Timestamps of the calls this run's workload made, from that Pod's log."""
+    logs = run(*KUBECTL, "-n", "recorder", "logs", f"pod/{pod}", "--tail=-1").stdout
     seen = []
     for line in logs.splitlines():
         try:
@@ -63,14 +63,24 @@ def calls(tag):
 
 
 def recorder_identity():
-    """UID and restart count of the recorder's Pods. calls() reads the current
-    container's log, so a restart or replacement loses earlier calls."""
-    return run(*KUBECTL, "-n", "recorder", "get", "pods", "-l", "app=recorder", "-o",
-               "jsonpath={range .items[*]}{.metadata.uid}:"
-               "{.status.containerStatuses[0].restartCount} {end}").stdout.strip()
+    """The one recorder Pod as (name, uid, restart count).
+
+    Calls are counted from one container's log, so the count is complete only
+    while exactly one Pod serves the recorder Service and it never restarts.
+    Exits as inconclusive when that does not hold.
+    """
+    pods = json.loads(run(*KUBECTL, "-n", "recorder", "get", "pods", "-l", "app=recorder",
+                          "-o", "json").stdout)["items"]
+    if len(pods) != 1:
+        raise SystemExit(f"inconclusive: expected one recorder Pod, found {len(pods)}")
+    statuses = pods[0].get("status", {}).get("containerStatuses") or []
+    if len(statuses) != 1 or not statuses[0].get("ready"):
+        raise SystemExit("inconclusive: the recorder Pod is not ready")
+    return (pods[0]["metadata"]["name"], pods[0]["metadata"]["uid"],
+            statuses[0]["restartCount"])
 
 
-def recorder_clock():
+def recorder_clock(pod):
     """Offset of the recorder Pod's clock from ours, and how well we know it.
 
     Call times are stamped by the recorder, revocation times by this machine.
@@ -79,7 +89,7 @@ def recorder_clock():
     best = None
     for _ in range(3):
         sent = time.time()
-        out = run(*KUBECTL, "-n", "recorder", "exec", "deploy/recorder", "--",
+        out = run(*KUBECTL, "-n", "recorder", "exec", f"pod/{pod}", "--",
                   PYTHON, "-c", "import time; print(time.time())").stdout
         received = time.time()
         sample = (float(out.strip()) - (sent + received) / 2, (received - sent) / 2)
@@ -105,8 +115,9 @@ def main():
 
     # Taken before the clock is read: the offset and the whole call history
     # are only valid for this one recorder container.
+    run(*KUBECTL, "-n", "recorder", "rollout", "status", "deploy/recorder", "--timeout=120s")
     recorder = recorder_identity()
-    offset, uncertainty = recorder_clock()
+    offset, uncertainty = recorder_clock(recorder[0])
     started = time.time()
     # A fresh tag per run, so recorder lines from an earlier sandbox of the
     # same name cannot stand in for this one.
@@ -153,15 +164,15 @@ def measure(args, tag, started, offset, uncertainty, state):
     """Run the lease and revocation. Records in state when this run's own
     revocation delete was attempted and confirmed, so cleanup never deletes a
     name this run may no longer own."""
-    while not calls(tag):
+    while not calls(tag, state["recorder"][0]):
         if time.time() - started > 120:
             raise SystemExit("workload never reached the provider")
         time.sleep(1)
-    first = calls(tag)[0]
+    first = calls(tag, state["recorder"][0])[0]
     print(f"first call {first - (started + offset):.1f}s after create was issued")
 
     time.sleep(args.lease)
-    during = calls(tag)
+    during = calls(tag, state["recorder"][0])
     before = len(during)
     if recorder_identity() != state["recorder"] or not during:
         raise SystemExit("inconclusive: the recorder restarted or lost its log "
@@ -185,7 +196,7 @@ def measure(args, tag, started, offset, uncertainty, state):
     returned = time.time()
 
     time.sleep(20)
-    seen = calls(tag)
+    seen = calls(tag, state["recorder"][0])
     if recorder_identity() != state["recorder"] or seen[:before] != during:
         raise SystemExit("inconclusive: the recorder restarted or lost its log "
                          "during the run, so its call history is incomplete")
