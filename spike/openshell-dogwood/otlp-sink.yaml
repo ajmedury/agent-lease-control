@@ -17,6 +17,7 @@ data:
     from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
     from google.protobuf.json_format import MessageToDict
+    from google.rpc.status_pb2 import Status
 
     def value(any_value):
         kind = any_value.WhichOneof("value")
@@ -49,17 +50,21 @@ data:
                                "span_attributes": attributes(span.attributes)}
                               for scope in resource.scope_spans for span in scope.spans],
                 } for resource in request.resource_spans]
-                status = 200
+                status, reply = 200, b""
             except Exception as error:
                 # Refuse what cannot be read, so a format mismatch shows up at
-                # the relay as a failed export, not a silent success.
+                # the relay as a failed export, not a silent success. OTLP/HTTP
+                # carries the reason as a google.rpc.Status body.
                 entry["decode_error"] = type(error).__name__
                 status = 400
+                reply = Status(code=3, message="export is not a valid OTLP trace request: "
+                               + type(error).__name__).SerializeToString()
             print(json.dumps(entry), flush=True)
             self.send_response(status)
             self.send_header("Content-Type", "application/x-protobuf")
-            self.send_header("Content-Length", "0")
+            self.send_header("Content-Length", str(len(reply)))
             self.end_headers()
+            self.wfile.write(reply)
         def log_message(self, *args):
             pass
     ThreadingHTTPServer(("0.0.0.0", 4318), Handler).serve_forever()
