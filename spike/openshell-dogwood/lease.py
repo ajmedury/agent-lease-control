@@ -72,7 +72,7 @@ def read_log(tag, pod):
     of those may be this run's, so their times are returned too.
     """
     logs = run(*KUBECTL, "-n", "recorder", "logs", f"pod/{pod}", "--tail=-1").stdout
-    seen, unidentified = [], []
+    seen, unidentified, pending = [], [], {}
     for line in logs.splitlines():
         if not line.strip():
             continue
@@ -86,12 +86,22 @@ def read_log(tag, pod):
         if not isinstance(entry, dict):
             raise SystemExit("inconclusive: the recorder's log has a line that is not "
                              "one JSON entry, so a call may be missing from the count")
+        if entry.get("arrived"):
+            # Resolved by a later entry with the same request number.
+            pending[entry.get("request")] = entry["t"]
+            continue
         logged = entry.get("tag")
+        if "tag" in entry or entry.get("unidentified"):
+            pending.pop(entry.get("request"), None)
         if isinstance(logged, str) and logged.startswith(tag + "/"):
             seen.append((entry["t"], logged))
-        elif entry.get("unidentified"):
+        elif entry.get("unidentified") or ("tag" in entry and not logged):
+            # An empty or missing tag is nobody's, whichever recorder version
+            # wrote the entry.
             unidentified.append(entry["t"])
-    return seen, unidentified
+    # A request that arrived and was never resolved is still being read, or
+    # failed before its tag was known.
+    return seen, unidentified + list(pending.values())
 
 
 class LocalClock:
