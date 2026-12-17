@@ -52,9 +52,17 @@ for label, body in (("first", request(60)), ("identical retry", request(60)),
     except grpc.RpcError as error:
         print(label, "->", error.code().name, error.details()[:160])
         outcomes.append((error.code().name, ""))
-count = sum(s.metadata.name == name for s in stub.ListSandboxes(
-    api.ListSandboxesRequest(workspace_scope=dm.WorkspaceSelector(workspace="default")),
-    timeout=30).sandboxes)
+# The list is paged, 100 at a time by default; every page is counted, or a
+# duplicate on a later page would be missed.
+count, page_token = 0, ""
+while True:
+    page = stub.ListSandboxes(api.ListSandboxesRequest(
+        workspace_scope=dm.WorkspaceSelector(workspace="default"),
+        page_token=page_token), timeout=30)
+    count += sum(s.metadata.name == name for s in page.sandboxes)
+    page_token = page.next_page_token
+    if not page_token:
+        break
 print(f"sandboxes named {name}:", count)
 
 # The behaviour the spike measured. Anything else exits non-zero, so a rerun
