@@ -22,6 +22,7 @@ GATEWAY = ["--gateway", "spike", "--workspace", "default"]
 NAMESPACE = "agent-runtime-sandboxes"
 PROVIDER = "http://recorder.recorder.svc.cluster.local:8080"
 PYTHON = "/usr/local/bin/python3.12"
+RECORDER_ROUNDING = 0.0005  # recorder.yaml logs round(time.time(), 3)
 KUBECTL = ["kubectl"]  # main() appends the required --context
 WORKLOAD = r'''
 import json, os, sys, time
@@ -101,14 +102,24 @@ def main():
         "--from", "agent-runtime-agent:local", "--policy", args.policy,
         "--approval-mode", "manual", "--no-auto-providers", "--no-tty", "--detach",
         "--env", f"PROVIDER_URL={PROVIDER}", "--", PYTHON, "-c", WORKLOAD, tag)
+    state = {"released": False}
     try:
-        measure(args, tag, started, offset, uncertainty)
+        measure(args, tag, started, offset, uncertainty, state)
     finally:
-        # Policy and Pod modes leave the sandbox behind; free the name.
-        run("openshell", "sandbox", "delete", *GATEWAY, args.name, check=False)
+        # Policy and Pod modes leave the sandbox behind; free the name. Delete
+        # mode has already released it, and by now the name may belong to
+        # another run, so leave it alone.
+        cleanup = None
+        if not state["released"]:
+            cleanup = run("openshell", "sandbox", "delete", *GATEWAY, args.name, check=False)
+    if cleanup is not None and cleanup.returncode:
+        raise SystemExit(f"cleanup failed, sandbox {args.name} may still exist: "
+                         f"{cleanup.stderr.strip()[-300:]}")
 
 
-def measure(args, tag, started, offset, uncertainty):
+def measure(args, tag, started, offset, uncertainty, state):
+    """Run the lease and revocation. Sets state["released"] once this run's
+    own revocation has deleted the sandbox, so the caller does not delete again."""
     while not calls(tag):
         if time.time() - started > 120:
             raise SystemExit("workload never reached the provider")
@@ -121,6 +132,7 @@ def measure(args, tag, started, offset, uncertainty):
     issued = time.time()
     if args.mode == "delete":
         run("openshell", "sandbox", "delete", *GATEWAY, args.name)
+        state["released"] = True
     elif args.mode == "policy":
         run("openshell", "policy", "set", *GATEWAY, args.name,
             "--policy", args.deny_policy, "--wait")
@@ -131,10 +143,11 @@ def measure(args, tag, started, offset, uncertainty):
 
     time.sleep(20)
     seen = calls(tag)
-    # Compare on the recorder's clock. Subtracting the uncertainty counts a
-    # call as "after" whenever it might have been, so zero means zero.
-    issued_at = issued + offset - uncertainty
-    returned_at = returned + offset - uncertainty
+    # Compare on the recorder's clock. Subtracting the uncertainty, and the
+    # recorder's rounding of each timestamp to the millisecond, counts a call
+    # as "after" whenever it might have been.
+    issued_at = issued + offset - uncertainty - RECORDER_ROUNDING
+    returned_at = returned + offset - uncertainty - RECORDER_ROUNDING
     after_issue = [t for t in seen if t > issued_at]
     after_return = [t for t in seen if t > returned_at]
     print(f"recorder clock offset {offset:+.3f}s, known to within {uncertainty:.3f}s")
