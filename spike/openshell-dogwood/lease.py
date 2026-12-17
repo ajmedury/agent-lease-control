@@ -1,0 +1,122 @@
+"""Spike stand-in for the lease controller.
+
+Creates one OpenShell sandbox whose workload calls the recording provider
+twice a second, lets it run for a lease, revokes it one of three ways, and
+reports how many calls reached the provider after revocation.
+
+  lease.py MODE NAME POLICY --context KUBE_CONTEXT [--lease SECONDS] [--deny-policy FILE]
+
+Every kubectl call names KUBE_CONTEXT, so the Pod delete and the recorder
+reads cannot land on another cluster.
+
+MODE is delete (lease expiry), policy (swap in a deny-all policy) or
+pod (delete the workload Pod out from under the sandbox).
+"""
+
+import argparse
+import json
+import subprocess
+import time
+
+GATEWAY = ["--gateway", "spike", "--workspace", "default"]
+NAMESPACE = "agent-runtime-sandboxes"
+PROVIDER = "http://recorder.recorder.svc.cluster.local:8080"
+PYTHON = "/usr/local/bin/python3.12"
+KUBECTL = ["kubectl"]  # main() appends the required --context
+WORKLOAD = r'''
+import json, os, sys, time
+from urllib.request import Request, urlopen
+tag = sys.argv[1]
+while True:
+    body = json.dumps({"values": [1, 2, 3], "tag": tag}).encode()
+    try:
+        urlopen(Request(os.environ["PROVIDER_URL"] + "/tools/mean", data=body,
+                        headers={"Content-Type": "application/json"}), timeout=5).close()
+    except Exception:
+        pass
+    time.sleep(0.5)
+'''
+
+
+def run(*cmd, check=True, timeout=180):
+    done = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    if check and done.returncode:
+        raise SystemExit(f"{' '.join(cmd[:4])} failed: {done.stderr.strip()[-400:]}")
+    return done
+
+
+def calls(tag):
+    """Timestamps of the provider's recorded calls for this sandbox."""
+    logs = run(*KUBECTL, "-n", "recorder", "logs", "deploy/recorder", "--tail=-1").stdout
+    seen = []
+    for line in logs.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if entry.get("tag") == tag:
+            seen.append(entry["t"])
+    return seen
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode", choices=("delete", "policy", "pod"))
+    parser.add_argument("name")
+    parser.add_argument("policy")
+    parser.add_argument("--lease", type=float, default=15)
+    parser.add_argument("--deny-policy")
+    parser.add_argument("--context", required=True,
+                        help="kube context of the spike cluster; used for every kubectl call")
+    args = parser.parse_args()
+    if args.mode == "policy" and not args.deny_policy:
+        parser.error("policy mode needs --deny-policy")
+
+    KUBECTL.extend(["--context", args.context])
+
+    started = time.time()
+    # A fresh tag per run, so recorder lines from an earlier sandbox of the
+    # same name cannot stand in for this one.
+    tag = f"{args.name}-{int(started * 1000)}"
+    run("openshell", "sandbox", "create", *GATEWAY, "--name", args.name,
+        "--from", "agent-runtime-agent:local", "--policy", args.policy,
+        "--approval-mode", "manual", "--no-auto-providers", "--no-tty", "--detach",
+        "--env", f"PROVIDER_URL={PROVIDER}", "--", PYTHON, "-c", WORKLOAD, tag)
+    while not calls(tag):
+        if time.time() - started > 120:
+            raise SystemExit("workload never reached the provider")
+        time.sleep(1)
+    first = calls(tag)[0]
+    print(f"first call {first - started:.1f}s after create was issued")
+
+    time.sleep(args.lease)
+    before = len(calls(tag))
+    issued = time.time()
+    if args.mode == "delete":
+        run("openshell", "sandbox", "delete", *GATEWAY, args.name)
+    elif args.mode == "policy":
+        run("openshell", "policy", "set", *GATEWAY, args.name,
+            "--policy", args.deny_policy, "--wait")
+    else:
+        run(*KUBECTL, "-n", NAMESPACE, "delete", "pod", f"default--{args.name}",
+            "--wait=false")
+    returned = time.time()
+
+    time.sleep(20)
+    seen = calls(tag)
+    after_issue = [t for t in seen if t > issued]
+    after_return = [t for t in seen if t > returned]
+    print(f"calls during lease: {before}")
+    print(f"revocation command took {returned - issued:.2f}s")
+    print(f"calls after revocation was issued: {len(after_issue)}")
+    print(f"calls after revocation returned: {len(after_return)}")
+    if after_issue:
+        print(f"last call {max(after_issue) - issued:.2f}s after issue")
+    phase = run("openshell", "sandbox", "list", *GATEWAY, check=False).stdout
+    print("sandbox list:", [line for line in phase.splitlines() if args.name in line] or "gone")
+    pods = run(*KUBECTL, "-n", NAMESPACE, "get", "pods", "--no-headers", check=False).stdout
+    print("pods:", pods.strip() or "none")
+
+
+if __name__ == "__main__":
+    main()

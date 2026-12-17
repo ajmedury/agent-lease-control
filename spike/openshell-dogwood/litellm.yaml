@@ -1,0 +1,62 @@
+# Spike LiteLLM gateway: one mock route, no database, no provider credentials.
+# The master key comes from the litellm-master-key Secret, created separately.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: litellm-config
+  namespace: litellm
+data:
+  config.yaml: |
+    litellm_settings:
+      cache: false
+      turn_off_message_logging: true
+    model_list:
+      - model_name: local-mock
+        litellm_params:
+          model: openai/gpt-4o-mini
+          mock_response: "The mean is 4.0."
+    router_settings:
+      num_retries: 0
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm
+  namespace: litellm
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: litellm}
+  template:
+    metadata:
+      labels: {app: litellm}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: gateway
+          image: ghcr.io/berriai/litellm-gateway:v1.108.16
+          imagePullPolicy: Never
+          env:
+            - name: CONFIG_FILE_PATH
+              value: /app/config/config.yaml
+            - name: LITELLM_MASTER_KEY
+              valueFrom:
+                secretKeyRef: {name: litellm-master-key, key: key}
+          ports: [{containerPort: 4000}]
+          readinessProbe:
+            httpGet: {path: /health/liveliness, port: 4000}
+            periodSeconds: 5
+            failureThreshold: 30
+          volumeMounts: [{name: config, mountPath: /app/config}]
+      volumes:
+        - name: config
+          configMap: {name: litellm-config}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: litellm
+  namespace: litellm
+spec:
+  selector: {app: litellm}
+  ports: [{port: 4000, targetPort: 4000}]

@@ -1,0 +1,41 @@
+"""Spike workload: one LiteLLM call wrapped in an OpenTelemetry span.
+
+The exporter takes its endpoint from the environment OpenShell sets when the
+agent trace relay is on. The key in LITELLM_API_KEY is OpenShell's placeholder.
+"""
+import json
+import os
+from urllib.request import Request, urlopen
+
+from opentelemetry import trace
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+
+print("OTEL endpoint from env:", os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"))
+provider = TracerProvider(resource=Resource.create({
+    "service.name": "spike-worker",
+    "openshell.sandbox.id": "spoofed-by-agent",
+}))
+provider.add_span_processor(SimpleSpanProcessor(OTLPSpanExporter()))
+trace.set_tracer_provider(provider)
+tracer = trace.get_tracer("spike")
+
+with tracer.start_as_current_span("chat local-mock") as span:
+    span.set_attribute("gen_ai.operation.name", "chat")
+    span.set_attribute("gen_ai.request.model", "local-mock")
+    request = Request(
+        "http://litellm.litellm.svc.cluster.local:4000/v1/chat/completions",
+        data=json.dumps({"model": "local-mock", "messages": [
+            {"role": "user", "content": "mean of 2, 4, 6?"}]}).encode(),
+        headers={"Content-Type": "application/json",
+                 "Authorization": "Bearer " + os.environ["LITELLM_API_KEY"]})
+    with urlopen(request, timeout=20) as response:
+        body = json.load(response)
+    usage = body.get("usage", {})
+    span.set_attribute("gen_ai.usage.input_tokens", usage.get("prompt_tokens", 0))
+    span.set_attribute("gen_ai.usage.output_tokens", usage.get("completion_tokens", 0))
+    print("RESULT", response.status, body["choices"][0]["message"]["content"])
+    print("TRACE", format(span.get_span_context().trace_id, "032x"))
+provider.shutdown()

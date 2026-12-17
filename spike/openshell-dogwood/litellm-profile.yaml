@@ -1,0 +1,19 @@
+id: litellm-spike
+display_name: LiteLLM (spike)
+description: In-cluster LiteLLM gateway with a mock route
+category: inference
+inference_capable: true
+credentials:
+  - name: api_key
+    description: LiteLLM key
+    env_vars: [LITELLM_API_KEY]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+endpoints:
+  - host: litellm.litellm.svc.cluster.local
+    port: 4000
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+binaries: [/usr/local/bin/python3.12]

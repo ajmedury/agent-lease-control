@@ -1,0 +1,97 @@
+# OpenShell spike: Dogwood as supervisor middleware
+
+Throwaway code from the spike of 2026-12-16. It is not part of the control plane, has no tests, and is not built by `pilot/Dockerfile`. Results and limits are in [`docs/openshell-spike-findings.md`](../../docs/openshell-spike-findings.md).
+
+The runs used Agent Runtime worker and Guardrail Proxy mock-broker images (`agent-runtime-agent:local`, `agent-runtime-broker:local`) built from repositories that are not public. Without equivalents for those two images the stages cannot be rerun; the middleware itself builds from this repository.
+
+Everything here was run against OpenShell v0.1.13 (commit `507c41f`) on a single-node kind cluster with Calico. The middleware runs **without caller authentication** and must not be used outside a disposable local cluster.
+
+## Files
+
+| File | Purpose |
+| --- | --- |
+| `server.py`, `Dockerfile`, `k8s.yaml` | The middleware: a gRPC service that wraps `agent-dogwood-local serve` and answers OpenShell's HTTP request hook |
+| `broker.dw` | Example Dogwood policy for agent `acme/a` |
+| `make-policy.py` | Attaches the middleware, an agent identity and a Dogwood source to an OpenShell sandbox policy |
+| `openshell-values.yaml` | Helm values: sandbox namespace and the middleware registration |
+| `openshell-values-langfuse.yaml` | Helm values: agent trace relay to Langfuse Cloud (US), auth header from a Secret |
+| `kind.yaml` | kind cluster config with the default CNI disabled |
+| `policies/` | Sandbox policies used in the runs: the Runtime policy with `version: 1`, and the stage 3 allow and deny-all pair |
+| `recorder.yaml` | Recording provider that logs each call it receives (stage 3) |
+| `lease.py` | Stand-in lease controller: creates a sandbox, revokes it one of three ways, counts calls after revocation |
+| `idempotency.py` | Calls `CreateSandbox` over gRPC three times with one `request_id` |
+| `litellm.yaml`, `litellm-profile.yaml` | LiteLLM with one mock route, and its OpenShell provider profile (stage 4) |
+| `otlp-sink.yaml` | Local OTLP receiver that logs what the trace relay forwards |
+| `Dockerfile.otel-worker`, `traced-call.py` | Worker image with the OTLP exporter added, and a workload that makes one traced LiteLLM call |
+| `probes/` | Small workloads run inside sandboxes: policy probe, `mean` calls, the fail-closed pair, and the key check |
+
+## Rebuilding the environment
+
+These are the steps the spike followed, not a tested script. Use a dedicated kubeconfig and name the kube context explicitly.
+
+1. Create the cluster and install Calico 3.30.3:
+   `kind create cluster --name openshell-spike --config kind.yaml`
+2. Install the Agent Sandbox controller from the `kubernetes-sigs/agent-sandbox` release manifest. OpenShell's Kubernetes setup guide names the supported version; the spike did not record which one it installed.
+3. Install the gateway:
+   `helm install openshell oci://quay.io/ai-openshell/charts/openshell --version 0.1.13 -n openshell --create-namespace -f openshell-values.yaml`
+4. Create a Secret named `openshell-client-tls` in `agent-runtime-sandboxes` holding only the gateway's `ca.crt`. Without it the supervisor Pod never starts.
+5. Build and load the middleware, then apply it:
+   `docker build --build-context dogwood=../../dogwood-local -t dogwood-middleware:spike .`
+   `kind load docker-image dogwood-middleware:spike --name openshell-spike`
+   `kubectl apply -f k8s.yaml`
+6. Build the Agent Runtime worker and mock broker images from their own repositories (not public), load them, and install the mock broker with Guardrail Proxy's OpenShell overlay.
+7. Port-forward `svc/openshell` and register the gateway with the CLI using the client certificate from the chart's Secret. The port-forward must be restarted after every `helm upgrade`.
+
+## Running the stages
+
+Stage 2, with the middleware attached for one agent:
+
+```sh
+python make-policy.py policies/base.yaml broker.dw acme/a /tmp/policy-a.yaml
+openshell sandbox create --from agent-runtime-agent:local --policy /tmp/policy-a.yaml \
+  --env BROKER_URL=http://runtime-broker.agent-runtime-local.svc.cluster.local:8080 \
+  --no-keep --no-tty -- /usr/local/bin/python3.12 -c "$(cat probes/mean.py)" 3 4
+```
+
+The trailing `3 4` are the value counts to send. With `broker.dw` capping `mean` at three values, expect a 200 for 3 and a 403 `dogwood_deny` for 4. With no counts the probe makes no calls.
+
+Stage 3, after `kubectl apply -f recorder.yaml`:
+
+```sh
+ctx=kind-openshell-spike
+python lease.py delete lease-a policies/lease-allow.yaml --context "$ctx" --lease 15
+python lease.py policy lease-b policies/lease-allow.yaml --context "$ctx" --deny-policy policies/lease-deny.yaml
+python lease.py pod    lease-c policies/lease-allow.yaml --context "$ctx"
+```
+
+`--context` is required and is used for every kubectl call, including the Pod delete. Each run tags its recorder calls uniquely, so a name can be reused.
+
+Stage 4. `litellm.yaml` uses `imagePullPolicy: Never`, so load the image into the node first. The image is multi-architecture and `kind load docker-image` fails on it, so export one platform (use `linux/amd64` on an x86 host):
+
+```sh
+docker pull ghcr.io/berriai/litellm-gateway:v1.108.16
+docker save --platform linux/arm64 ghcr.io/berriai/litellm-gateway:v1.108.16 -o /tmp/litellm.tar
+kind load image-archive /tmp/litellm.tar --name openshell-spike
+```
+
+Then:
+
+```sh
+kubectl create namespace litellm
+kubectl -n litellm create secret generic litellm-master-key --from-literal=key="sk-spike-$(openssl rand -hex 24)"
+kubectl apply -f litellm.yaml
+openshell profile import -f litellm-profile.yaml
+# create provider "litellm" of type litellm-spike with LITELLM_API_KEY set from that Secret
+kubectl apply -f otlp-sink.yaml          # local sink, or use openshell-values-langfuse.yaml
+```
+
+For Langfuse Cloud, create the `langfuse-otlp-headers` Secret in the gateway namespace yourself, from an interactive terminal, with one key `headers` holding `authorization=Basic <base64 of public:secret>`. Keep the keys out of shell history, values files and Git.
+
+## Known shortcuts
+
+- `allow_insecure_transport: true`: the middleware does not verify its caller.
+- `grpcio` and `grpcio-tools` are unpinned in the `Dockerfile`.
+- The chat rule's token limit comes from sandbox config, not from the request.
+- Only `POST /tools/mean` and `POST /model/{alias}/converse` are mapped; every other request through the middleware is denied.
+- `lease.py` and `idempotency.py` assume the spike's gateway name, namespaces and port.
+- The fixes made after review (explicit kube context, per-run recorder tags, the reworked probes and these commands) were syntax-checked only; the spike cluster was already torn down.

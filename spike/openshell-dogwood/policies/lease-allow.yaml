@@ -1,0 +1,45 @@
+version: 1
+filesystem_policy:
+  include_workdir: false
+  read_only:
+  - /app
+  - /usr
+  - /lib
+  - /etc
+  - /dev/urandom
+  - /dev/null
+  read_write:
+  - /tmp
+landlock:
+  compatibility: hard_requirement
+network_policies:
+  tool_broker:
+    endpoints:
+    - host: recorder.recorder.svc.cluster.local
+      port: 8080
+      protocol: rest
+      enforcement: enforce
+      rules:
+      - allow:
+          method: POST
+          path: /tools/mean
+    binaries:
+    - path: /usr/local/bin/python3.12
+network_middlewares:
+  dogwood:
+    middleware: dogwood
+    endpoints:
+      include:
+      - recorder.recorder.svc.cluster.local
+    config:
+      agent: acme/a
+      source: 'permit(principal == Broker::Agent::"acme/a", action == Broker::Action::"mean",
+        resource == Broker::Tool::"mean") when { context.argumentCount > 0 && context.argumentCount
+        <= 3 };
+
+        permit(principal == Broker::Agent::"acme/a", action == Broker::Action::"chat",
+        resource == Broker::Model::"local-mock") when { context.argumentCount == 1
+        && context.modelAlias == "local-mock" && context.maxTokens <= 128 };
+
+        '
+      chat_max_tokens: 128

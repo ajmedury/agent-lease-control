@@ -1,0 +1,69 @@
+# Local OTLP/HTTP sink for the spike: logs the path, content type and any
+# OpenShell resource attribute strings found in each trace export.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: otlp-sink
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sink
+  namespace: otlp-sink
+data:
+  sink.py: |
+    import json, re, time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            strings = [s.decode() for s in re.findall(rb"[\x20-\x7e]{4,}", body)]
+            print(json.dumps({
+                "t": round(time.time(), 3), "path": self.path,
+                "content_type": self.headers.get("Content-Type"),
+                "has_authorization": "Authorization" in self.headers,
+                "bytes": len(body), "strings": strings[:60],
+            }), flush=True)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-protobuf")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        def log_message(self, *args):
+            pass
+    ThreadingHTTPServer(("0.0.0.0", 4318), Handler).serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sink
+  namespace: otlp-sink
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: sink}
+  template:
+    metadata:
+      labels: {app: sink}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: sink
+          image: agent-runtime-agent:local
+          imagePullPolicy: Never
+          command: ["/usr/local/bin/python3.12", "-u", "/sink/sink.py"]
+          ports: [{containerPort: 4318}]
+          readinessProbe:
+            tcpSocket: {port: 4318}
+          volumeMounts: [{name: code, mountPath: /sink}]
+      volumes:
+        - name: code
+          configMap: {name: sink}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sink
+  namespace: otlp-sink
+spec:
+  selector: {app: sink}
+  ports: [{port: 4318, targetPort: 4318}]

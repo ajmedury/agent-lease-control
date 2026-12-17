@@ -1,0 +1,4 @@
+FROM agent-runtime-agent:local
+USER 0
+RUN /usr/local/bin/python3.12 -m pip install --no-cache-dir opentelemetry-exporter-otlp-proto-http==1.46.1
+USER 10001:10001

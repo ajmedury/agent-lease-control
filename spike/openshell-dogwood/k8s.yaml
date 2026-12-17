@@ -1,0 +1,39 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dogwood-middleware
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dogwood-middleware
+  namespace: dogwood-middleware
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: dogwood-middleware}
+  template:
+    metadata:
+      labels: {app: dogwood-middleware}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: middleware
+          image: dogwood-middleware:spike
+          imagePullPolicy: Never
+          ports: [{containerPort: 50051}]
+          readinessProbe:
+            tcpSocket: {port: 50051}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            runAsNonRoot: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dogwood-middleware
+  namespace: dogwood-middleware
+spec:
+  selector: {app: dogwood-middleware}
+  ports: [{port: 50051, targetPort: 50051}]
