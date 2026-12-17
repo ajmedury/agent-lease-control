@@ -91,14 +91,18 @@ def read_log(tag, pod):
             pending[entry.get("request")] = entry["t"]
             continue
         logged = entry.get("tag")
+        # A request is timed by its arrival, not by when its body had been
+        # read: it reached the provider then. Entries from the older recorder
+        # have no arrival and carry their own time.
+        at = entry["t"]
         if "tag" in entry or entry.get("unidentified"):
-            pending.pop(entry.get("request"), None)
+            at = pending.pop(entry.get("request"), at)
         if isinstance(logged, str) and logged.startswith(tag + "/"):
-            seen.append((entry["t"], logged))
+            seen.append((at, logged))
         elif entry.get("unidentified") or ("tag" in entry and not logged):
             # An empty or missing tag is nobody's, whichever recorder version
             # wrote the entry.
-            unidentified.append(entry["t"])
+            unidentified.append(at)
     # A request that arrived and was never resolved is still being read, or
     # failed before its tag was known.
     return seen, unidentified + list(pending.values())
