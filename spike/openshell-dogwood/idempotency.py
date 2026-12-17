@@ -25,9 +25,12 @@ request_id = str(uuid.uuid4())
 # A fresh name per invocation, so a sandbox left by an earlier run cannot turn
 # the first create into a name conflict or be counted as this run's.
 name = "idem-" + request_id[:8]
-# Printed first, so the sandbox can be found and deleted even if a later call
-# or the port-forward fails.
-print("sandbox name for this run:", name, flush=True)
+# Printed first, so the name is known even if a later call or the
+# port-forward fails. It is only a candidate until the first create succeeds:
+# the sandbox's command ends with the request ID, which is how to tell this
+# run's sandbox from another that happens to hold the name.
+print("candidate sandbox name:", name, flush=True)
+print("request ID, the last argument of this run's sandbox command:", request_id, flush=True)
 
 
 def request(seconds):
@@ -37,7 +40,8 @@ def request(seconds):
         request_id=request_id,
         spec=api.SandboxSpec(
             template=api.SandboxTemplate(image="agent-runtime-agent:local"),
-            command=["/usr/local/bin/python3.12", "-c", f"import time; time.sleep({seconds})"],
+            command=["/usr/local/bin/python3.12", "-c", f"import time; time.sleep({seconds})",
+                     request_id],
         ),
     )
 
@@ -52,6 +56,15 @@ for label, body in (("first", request(60)), ("identical retry", request(60)),
     except grpc.RpcError as error:
         print(label, "->", error.code().name, error.details()[:160])
         outcomes.append((error.code().name, ""))
+    if len(outcomes) == 1:
+        if outcomes[0][0] == "OK" and outcomes[0][1]:
+            print(f"created sandbox {name}; it is left running, delete it afterwards", flush=True)
+        else:
+            # Nothing was confirmed as created, so nothing is named for
+            # deletion: a sandbox under this name may be someone else's.
+            sys.exit(f"replay check failed: the first create was not confirmed. If a sandbox "
+                     f"named {name} exists, delete it only if its command ends with the "
+                     f"request ID above; otherwise leave it alone.")
 # The list is paged, 100 at a time by default; every page is counted, or a
 # duplicate on a later page would be missed.
 count, page_token = 0, ""
@@ -69,9 +82,7 @@ print(f"sandboxes named {name}:", count)
 # shows a regression without anyone reading the lines above.
 first, retry, changed = outcomes
 problems = []
-if first[0] != "OK" or not first[1]:
-    problems.append("the first create did not return a sandbox ID")
-elif retry != first:
+if retry != first:
     problems.append("the identical retry did not return the first sandbox's ID")
 if changed[0] != "FAILED_PRECONDITION":
     problems.append("the changed payload was not refused with FAILED_PRECONDITION")

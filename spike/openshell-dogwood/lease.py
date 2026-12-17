@@ -67,10 +67,15 @@ def calls(tag, pod):
     logs = run(*KUBECTL, "-n", "recorder", "logs", f"pod/{pod}", "--tail=-1").stdout
     seen = []
     for line in logs.splitlines():
+        if not line.strip():
+            continue
         try:
             entry = json.loads(line)
         except ValueError:
-            continue
+            # The count depends on every line. One that cannot be read may be
+            # a call of this run's, so it is not skipped.
+            raise SystemExit("inconclusive: the recorder's log has a line that is not "
+                             "one JSON entry, so a call may be missing from the count")
         logged = entry.get("tag") if isinstance(entry, dict) else None
         if isinstance(logged, str) and logged.startswith(tag + "/"):
             seen.append((entry["t"], logged))
