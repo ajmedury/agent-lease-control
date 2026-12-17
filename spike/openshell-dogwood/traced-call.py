@@ -31,19 +31,16 @@ provider = TracerProvider(resource=Resource.create({
 
 
 class CheckedExporter(OTLPSpanExporter):
-    """Remembers whether every export succeeded. The span processor logs a
-    failed export and carries on, which would let this workload print a trace
-    ID for a span that was never sent."""
-    all_sent = True
+    """Remembers which trace IDs were exported successfully. The span
+    processor logs a failed export and carries on, and a sampler can skip the
+    export altogether; either would let this workload print a trace ID for a
+    span that was never sent."""
+    sent = set()
 
     def export(self, spans):
-        try:
-            result = super().export(spans)
-        except Exception:
-            CheckedExporter.all_sent = False
-            raise
-        if result is not SpanExportResult.SUCCESS:
-            CheckedExporter.all_sent = False
+        result = super().export(spans)
+        if result is SpanExportResult.SUCCESS:
+            CheckedExporter.sent.update(span.context.trace_id for span in spans)
         return result
 
 
@@ -92,9 +89,10 @@ with tracer.start_as_current_span("chat local-mock", record_exception=False,
         print("RESULT", status, "mock reply" if reply == MOCK_REPLY else "other reply")
     if failure:
         span.set_status(Status(StatusCode.ERROR, failure))
-    print("TRACE", format(span.get_span_context().trace_id, "032x"))
+    trace_id = span.get_span_context().trace_id
+    print("TRACE", format(trace_id, "032x"))
 provider.shutdown()
 if failure:
     raise SystemExit(failure)
-if not CheckedExporter.all_sent:
+if trace_id not in CheckedExporter.sent:
     raise SystemExit("the span was not exported")
