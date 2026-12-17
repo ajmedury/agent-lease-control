@@ -16,8 +16,18 @@ data:
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
+    from google.protobuf.json_format import MessageToDict
+
+    def value(any_value):
+        kind = any_value.WhichOneof("value")
+        if kind in ("string_value", "bool_value", "int_value", "double_value"):
+            return getattr(any_value, kind)
+        if kind == "bytes_value":
+            return any_value.bytes_value.hex()
+        return MessageToDict(any_value) if kind else None
+
     def attributes(items):
-        return {item.key: item.value.string_value or str(item.value.int_value) for item in items}
+        return {item.key: value(item.value) for item in items}
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):

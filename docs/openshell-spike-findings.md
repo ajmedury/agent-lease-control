@@ -114,7 +114,7 @@ What this establishes:
 | What the worker holds | A placeholder (`openshell:resolve:env:…`), not the key |
 | A made-up key from the worker | Rejected by LiteLLM |
 | Agent trace relay to a local sink | One span arrived with no network rule for the sink in the sandbox policy |
-| Sandbox ID on the span | The real ID arrived, and the fake ID the worker set on its resource appeared nowhere in the export |
+| Sandbox ID on the span | The real ID arrived. The sink logged the export's printable strings (22, under its cap of 60) and the fake ID the worker set was not among them. The export was not decoded, so which attribute level carried the real ID was not observed |
 | Relay to Langfuse Cloud | The trace was confirmed visible in the Langfuse project |
 
 Limits:

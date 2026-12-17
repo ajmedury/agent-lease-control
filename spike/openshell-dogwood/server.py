@@ -24,6 +24,7 @@ import supervisor_middleware_pb2_grpc as mw_grpc
 SOCKET = "/run/dogwood/decide.sock"
 ENGINE = "/usr/local/bin/agent-dogwood-local"
 MAX_BODY = 65536
+DECIDE_BUDGET = 1.5  # seconds for one evaluator exchange
 CONTRACT = "openshell.supervisor-middleware.contract"
 HOOKS = "openshell.supervisor-middleware.http-hooks"
 # Same rule as dns_label in dogwood-local: no leading or trailing hyphen.
@@ -72,13 +73,25 @@ def decide(config, operation):
     request = {"source": config["source"], "principal": config["agent"], **operation}
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(2)
+            # One budget for the whole exchange, inside the gateway's 2 s hook
+            # timeout: a verdict arriving in pieces must not restart the clock.
+            deadline = time.monotonic() + DECIDE_BUDGET
+
+            def remaining():
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError
+                return left
+
+            client.settimeout(remaining())
             client.connect(SOCKET)
+            client.settimeout(remaining())
             client.sendall(json.dumps(request).encode())
             client.shutdown(socket.SHUT_WR)
             # A stream socket may deliver the verdict line in pieces.
             answer = b""
             while len(answer) < 16 and not answer.endswith(b"\n"):
+                client.settimeout(remaining())
                 chunk = client.recv(16 - len(answer))
                 if not chunk:
                     break
