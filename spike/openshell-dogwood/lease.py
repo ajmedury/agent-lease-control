@@ -196,7 +196,8 @@ def recorder_clock(pod):
     """Offset of the recorder Pod's clock from ours, and how well we know it.
 
     Call times are stamped by the recorder, revocation times by this machine.
-    Returns (offset, uncertainty) in seconds, where recorder = local + offset.
+    Returns one batch of probes, each (offset, uncertainty) in seconds, where
+    recorder = local + offset. clock_bound() turns batches into one bound.
     """
     probes = []
     for _ in range(3):
@@ -205,25 +206,24 @@ def recorder_clock(pod):
                   PYTHON, "-c", "import time; print(time.time())").stdout
         received = time.time()
         probes.append((float(out.strip()) - (sent + received) / 2, (received - sent) / 2))
-    # Every probe counts as evidence, not only the one returned: probes that
-    # cannot all be true mean a clock stepped between them.
-    if combine_clocks(probes) is None:
-        raise SystemExit("inconclusive: the recorder's clock offset changed while it "
-                         "was being measured")
-    return min(probes, key=lambda probe: probe[1])
+    return probes
 
 
-def combine_clocks(samples):
-    """One (offset, uncertainty) covering every sample, or None if the samples
-    cannot all be true at once, which means a clock moved between them."""
-    low = max(offset - uncertainty for offset, uncertainty in samples)
-    high = min(offset + uncertainty for offset, uncertainty in samples)
-    if low > high:
+def clock_bound(batches):
+    """One (offset, uncertainty) for the run, or None if the clock moved.
+
+    Every probe of every batch is evidence: if their intervals cannot all be
+    true at once, a clock stepped between them. The bound itself is taken
+    from the best probe of each batch, and spans all of those, so it is never
+    tighter than the worst batch justifies.
+    """
+    probes = [probe for batch in batches for probe in batch]
+    if (max(offset - uncertainty for offset, uncertainty in probes)
+            > min(offset + uncertainty for offset, uncertainty in probes)):
         return None
-    # The widest span any sample allows, so the bound is never tighter than
-    # the worst sample justifies.
-    lowest = min(offset - uncertainty for offset, uncertainty in samples)
-    highest = max(offset + uncertainty for offset, uncertainty in samples)
+    best = [min(batch, key=lambda probe: probe[1]) for batch in batches]
+    lowest = min(offset - uncertainty for offset, uncertainty in best)
+    highest = max(offset + uncertainty for offset, uncertainty in best)
     return (lowest + highest) / 2, (highest - lowest) / 2
 
 
@@ -266,7 +266,10 @@ def lease(args, watch, recorder):
     # No sandbox exists yet, so nothing can be miscounted before this point.
     if not watch.started(recorder[0], recorder[1]):
         raise SystemExit("inconclusive: the recorder Pod watch did not start")
-    offset, uncertainty = recorder_clock(recorder[0])
+    clocks = [recorder_clock(recorder[0])]
+    if clock_bound(clocks) is None:
+        raise SystemExit("inconclusive: the recorder's clock offset changed while it "
+                         "was being measured")
     started = time.time()
     # A fresh tag per run, so recorder lines from an earlier sandbox of the
     # same name cannot stand in for this one.
@@ -308,7 +311,7 @@ def lease(args, watch, recorder):
         return None
 
     try:
-        measure(args, tag, started, offset, uncertainty, state)
+        measure(args, tag, started, clocks, state)
     except BaseException:
         error = cleanup()
         if error:
@@ -319,11 +322,12 @@ def lease(args, watch, recorder):
         raise SystemExit(error)
 
 
-def measure(args, tag, started, offset, uncertainty, state):
+def measure(args, tag, started, clocks, state):
     """Run the lease and revocation. Records in state when this run's own
     revocation delete was confirmed, so cleanup does not repeat it."""
     # The first non-empty read is kept as the baseline, not read again: it
     # holds the earliest calls this run ever saw.
+    offset, uncertainty = clock_bound(clocks)
     initial = calls(tag, state["recorder"][0])
     while not initial:
         if time.time() - started > 120:
@@ -345,10 +349,10 @@ def measure(args, tag, started, offset, uncertainty, state):
     # The offset is measured again here and after the observation window. A
     # clock that stepped in between would move calls across the revocation
     # boundary, so samples that disagree make the run inconclusive.
-    clocks = [(offset, uncertainty), recorder_clock(state["recorder"][0])]
-    if combine_clocks(clocks) is None:
+    clocks.append(recorder_clock(state["recorder"][0]))
+    if clock_bound(clocks) is None:
         raise SystemExit("inconclusive: the recorder's clock offset changed during the lease")
-    offset, uncertainty = combine_clocks(clocks)
+    offset, uncertainty = clock_bound(clocks)
     during = calls(tag, state["recorder"][0])
     before = len(during)
     # The first calls must still head the log: a rotated log keeps the Pod's
@@ -397,12 +401,16 @@ def measure(args, tag, started, offset, uncertainty, state):
                          "recorder was unready at some point, or the Pod watch did not "
                          "keep up, so some calls may not have been counted")
     clocks.append(recorder_clock(state["recorder"][0]))
-    if combine_clocks(clocks) is None:
+    if clock_bound(clocks) is None:
         raise SystemExit("inconclusive: the recorder's clock offset changed during the "
                          "run, so calls cannot be placed before or after revocation")
-    offset, uncertainty = combine_clocks(clocks)
+    offset, uncertainty = clock_bound(clocks)
     # The liveness check above used the bound known then. The final bound can
     # be wider, so the check is repeated with it, as of the moment of issue.
+    # It uses the latest call known to precede the issue: the last one read
+    # before it, or a later one the final bound still places before it.
+    proven_before = issued + offset - uncertainty - RECORDER_ROUNDING
+    last_before = max([last_before] + [t for t in seen if t <= proven_before])
     quiet = issued + offset - last_before + uncertainty + RECORDER_ROUNDING
     if quiet > LIVE_WINDOW:
         raise SystemExit(f"inconclusive: under the final clock bound the workload may "
