@@ -114,7 +114,12 @@ def main():
             # the name may already belong to another run: do not retry by name.
             return (f"delete of sandbox {args.name} was not confirmed; "
                     "it may still exist and was not retried")
-        done = run("openshell", "sandbox", "delete", *GATEWAY, args.name, check=False)
+        try:
+            done = run("openshell", "sandbox", "delete", *GATEWAY, args.name, check=False)
+        except (subprocess.SubprocessError, OSError) as failure:
+            # A timeout or a missing CLI raises instead of returning a status.
+            return (f"cleanup did not finish, sandbox {args.name} may still exist: "
+                    f"{type(failure).__name__}")
         if done.returncode:
             return (f"cleanup failed, sandbox {args.name} may still exist: "
                     f"{done.stderr.strip()[-300:]}")
