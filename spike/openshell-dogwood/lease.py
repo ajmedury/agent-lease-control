@@ -478,7 +478,12 @@ def measure(args, tag, started, clocks, state):
     # replacement that still reaches the provider is a result, not noise.
     later = [t for t, caller in seen[before:] if caller == process]
     replacement = [t for t, caller in seen[before:] if caller != process]
-    if any(t <= issued_at for t in replacement):
+    # A replacement call counts as a result only if it is certainly after the
+    # issue: issued_at is the earliest the issue can have been, so the test
+    # here uses the latest. Anything earlier may be a second process that was
+    # already running during the lease.
+    issued_latest = issued + offset + uncertainty + RECORDER_ROUNDING
+    if any(t <= issued_latest for t in replacement):
         raise SystemExit("inconclusive: a second workload process called before "
                          "revocation is known to have been issued")
     # The liveness check above used the bound known then. The final bound can
@@ -501,12 +506,15 @@ def measure(args, tag, started, clocks, state):
     # to the recorder fails for another reason while revocation is in flight,
     # for instance the Dogwood middleware going down, which the workload
     # swallows as errors. A zero here shows that no call arrived, not why.
-    print(f"calls after revocation was issued: {len(after_issue)}")
-    print(f"calls after revocation returned: {len(after_return)}")
-    if after_issue:
-        print(f"last call {max(after_issue) - (issued + offset):.2f}s after issue")
-    print(f"calls by a replacement workload after revocation was issued: {len(replacement)}"
-          f" (after it returned: {sum(t > returned_at for t in replacement)})")
+    # Totals cover every workload process; the replacement's share is given
+    # with each, so a zero means no call from anything this run started.
+    replaced_return = [t for t in replacement if t > returned_at]
+    print(f"calls after revocation was issued: {len(after_issue) + len(replacement)} "
+          f"({len(replacement)} of them by a replacement workload)")
+    print(f"calls after revocation returned: {len(after_return) + len(replaced_return)} "
+          f"({len(replaced_return)} of them by a replacement workload)")
+    if after_issue or replacement:
+        print(f"last call {max(after_issue + replacement) - (issued + offset):.2f}s after issue")
     # A failed query is "unknown", not "gone": empty output proves nothing then.
     listed = run("openshell", "sandbox", "list", *GATEWAY, check=False)
     if listed.returncode:
