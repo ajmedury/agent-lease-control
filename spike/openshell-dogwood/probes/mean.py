@@ -5,7 +5,7 @@ that many values and expect that outcome. Exits non-zero on any mismatch, so
 a rerun does not depend on someone reading the output.
 """
 import json, os, sys
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 checks = []
@@ -13,10 +13,11 @@ for argument in sys.argv[1:]:
     count, _, expected = argument.partition("=")
     if not count.isdigit() or expected not in ("allow", "deny"):
         raise SystemExit(f"bad argument {argument!r}; use COUNT=allow or COUNT=deny")
-    if int(count) == 0 and expected == "allow":
-        # Zero values is a real boundary to probe, but only as a denial:
-        # there is no mean of nothing to check an allow against.
-        raise SystemExit("0=allow cannot be checked; use 0=deny")
+    if not 1 <= int(count) <= 128:
+        # Outside this range the evaluator returns an input error before it
+        # reaches the policy, so the answer would be dogwood_error: not a
+        # policy decision, and not what this probe checks.
+        raise SystemExit(f"bad argument {argument!r}; COUNT must be from 1 to 128")
     checks.append((int(count), expected))
 if not checks:
     raise SystemExit("nothing to check; pass arguments such as 3=allow 4=deny")
@@ -30,6 +31,9 @@ for n, expected in checks:
             status, raw = r.status, r.read()
     except HTTPError as e:
         status, raw = e.code, e.read()
+    except (URLError, OSError) as e:
+        # No answer at all says nothing about the policy either way.
+        raise SystemExit(f"mean probe could not get an answer for {n} values: {e}")
     # Replacement characters are for the log line only. The body is parsed
     # from a strict UTF-8 decoding, so a malformed or differently encoded body
     # never yields accepted fields.
