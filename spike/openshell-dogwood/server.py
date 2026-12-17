@@ -208,6 +208,9 @@ class Service(mw_grpc.SupervisorMiddlewareServicer, mw_grpc.HttpHooksServicer):
             if kind == "begin":
                 continue
             if kind != "whole_body":
+                # An explicit, logged denial, so a malformed exchange is not
+                # mistaken for the middleware or the evaluator being down.
+                yield finish("dogwood_protocol_error", denial("dogwood_protocol_error"))
                 return
             try:
                 values = json.loads(event.whole_body.data)["values"]
@@ -225,6 +228,8 @@ class Service(mw_grpc.SupervisorMiddlewareServicer, mw_grpc.HttpHooksServicer):
             else:
                 yield finish(f"dogwood_{verdict}", denial(f"dogwood_{verdict}"))
             return
+        # The stream ended before the body that was asked for arrived.
+        yield finish("dogwood_protocol_error", denial("dogwood_protocol_error"))
 
 
 def main():

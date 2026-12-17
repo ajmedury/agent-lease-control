@@ -210,6 +210,20 @@ def recorder_clock(pod):
     return best
 
 
+def combine_clocks(samples):
+    """One (offset, uncertainty) covering every sample, or None if the samples
+    cannot all be true at once, which means a clock moved between them."""
+    low = max(offset - uncertainty for offset, uncertainty in samples)
+    high = min(offset + uncertainty for offset, uncertainty in samples)
+    if low > high:
+        return None
+    # The widest span any sample allows, so the bound is never tighter than
+    # the worst sample justifies.
+    lowest = min(offset - uncertainty for offset, uncertainty in samples)
+    highest = max(offset + uncertainty for offset, uncertainty in samples)
+    return (lowest + highest) / 2, (highest - lowest) / 2
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("delete", "policy", "pod"))
@@ -325,6 +339,13 @@ def measure(args, tag, started, offset, uncertainty, state):
     print(f"first call {first - (started + offset):.1f}s after create was issued")
 
     time.sleep(args.lease)
+    # The offset is measured again here and after the observation window. A
+    # clock that stepped in between would move calls across the revocation
+    # boundary, so samples that disagree make the run inconclusive.
+    clocks = [(offset, uncertainty), recorder_clock(state["recorder"][0])]
+    if combine_clocks(clocks) is None:
+        raise SystemExit("inconclusive: the recorder's clock offset changed during the lease")
+    offset, uncertainty = combine_clocks(clocks)
     during = calls(tag, state["recorder"][0])
     before = len(during)
     # The first calls must still head the log: a rotated log keeps the Pod's
@@ -371,6 +392,11 @@ def measure(args, tag, started, offset, uncertainty, state):
         raise SystemExit("inconclusive: another recorder Pod existed during the run, the "
                          "recorder was unready at some point, or the Pod watch did not "
                          "keep up, so some calls may not have been counted")
+    clocks.append(recorder_clock(state["recorder"][0]))
+    if combine_clocks(clocks) is None:
+        raise SystemExit("inconclusive: the recorder's clock offset changed during the "
+                         "run, so calls cannot be placed before or after revocation")
+    offset, uncertainty = combine_clocks(clocks)
     # Compare on the recorder's clock. Subtracting the uncertainty, and the
     # recorder's rounding of each timestamp to the millisecond, counts a call
     # as "after" whenever it might have been.
