@@ -12,26 +12,30 @@ from urllib.request import Request, urlopen
 
 
 def call(tag):
-    """Returns (status, body dict), or (None, {}) if no response was read."""
+    """Returns (status, body dict). The status is None if no response arrived;
+    the dict is empty if the body could not be read as a JSON object."""
     req = Request(os.environ["BROKER_URL"] + "/tools/mean", data=b'{"values":[1,2,3]}', headers={"Content-Type": "application/json"})
     try:
-        with urlopen(req, timeout=15) as r:
-            status, raw = r.status, r.read()
+        response = urlopen(req, timeout=15)
     except HTTPError as e:
-        try:
-            status, raw = e.code, e.read()
-        except (OSError, HTTPException) as broken:
-            print("RESULT", tag, "connection error", type(broken).__name__, flush=True)
-            return None, {}
+        response = e
     except (URLError, OSError, HTTPException) as e:
         print("RESULT", tag, "connection error", e, flush=True)
         return None, {}
-    # A body that is not UTF-8 is an unreadable body, not a crash: the status
-    # still decides the outcome.
-    text = raw.decode(errors="replace")
-    print("RESULT", tag, status, text[:260], flush=True)
+    # The status is kept even if the body cannot be read: a 2xx with a broken
+    # body is still a call that got through.
+    status = response.status
     try:
-        body = json.loads(text)
+        with response:
+            raw = response.read()
+    except (OSError, HTTPException) as e:
+        print("RESULT", tag, status, "body unreadable:", type(e).__name__, flush=True)
+        return status, {}
+    # Replacement characters are for the log line only. The body is parsed
+    # from the bytes, strictly, so malformed UTF-8 never yields accepted fields.
+    print("RESULT", tag, status, raw.decode(errors="replace")[:260], flush=True)
+    try:
+        body = json.loads(raw)
     except ValueError:
         body = None
     return status, body if isinstance(body, dict) else {}

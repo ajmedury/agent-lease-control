@@ -27,12 +27,14 @@ for n, expected in checks:
     req = Request(os.environ["BROKER_URL"] + "/tools/mean", data=json.dumps({"values": values}).encode(), headers={"Content-Type": "application/json"})
     try:
         with urlopen(req, timeout=10) as r:
-            status, text = r.status, r.read().decode(errors="replace")
+            status, raw = r.status, r.read()
     except HTTPError as e:
-        status, text = e.code, e.read().decode(errors="replace")
-    print("RESULT", n, "values ->", status, text[:300])
+        status, raw = e.code, e.read()
+    # Replacement characters are for the log line only. The body is parsed
+    # from the bytes, strictly, so malformed UTF-8 never yields accepted fields.
+    print("RESULT", n, "values ->", status, raw.decode(errors="replace")[:300])
     try:
-        body = json.loads(text)
+        body = json.loads(raw)
     except ValueError:
         body = None
     if not isinstance(body, dict):
