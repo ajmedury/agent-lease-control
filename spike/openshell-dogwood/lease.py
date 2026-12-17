@@ -31,6 +31,7 @@ PROVIDER = "http://recorder.recorder.svc.cluster.local:8080"
 PYTHON = "/usr/local/bin/python3.12"
 LIVE_WINDOW = 3.0  # seconds; the workload calls every 0.5 s
 RECORDER_ROUNDING = 0.0005  # recorder.yaml logs round(time.time(), 3)
+RECORDER_PODS = "/api/v1/namespaces/recorder/pods?labelSelector=app%3Drecorder"
 KUBECTL = ["kubectl"]  # main() appends the required --context
 WORKLOAD = r'''
 import json, os, sys, time
@@ -68,26 +69,31 @@ def calls(tag, pod):
     return seen
 
 
-def recorder_identity():
-    """The one recorder Pod as (name, uid, restart count).
+def recorder_list():
+    """One list of recorder Pods: ((name, uid, restart count), resource version).
 
     Calls are counted from one container's log, so the count is complete only
-    while exactly one Pod serves the recorder Service and it never restarts.
-    Exits as inconclusive when that does not hold.
+    while exactly one ready Pod serves the recorder Service and it never
+    restarts. Exits as inconclusive when that does not hold.
     """
-    pods = json.loads(run(*KUBECTL, "-n", "recorder", "get", "pods", "-l", "app=recorder",
-                          "-o", "json").stdout)["items"]
+    # The raw API list, because `kubectl get -o json` builds its own list with
+    # an empty resource version.
+    listing = json.loads(run(*KUBECTL, "get", "--raw", RECORDER_PODS).stdout)
+    pods = listing["items"]
+    if not listing["metadata"].get("resourceVersion"):
+        raise SystemExit("inconclusive: the recorder Pod list has no resource version")
     if len(pods) != 1:
         raise SystemExit(f"inconclusive: expected one recorder Pod, found {len(pods)}")
     statuses = pods[0].get("status", {}).get("containerStatuses") or []
     if len(statuses) != 1 or not statuses[0].get("ready"):
         raise SystemExit("inconclusive: the recorder Pod is not ready")
-    return (pods[0]["metadata"]["name"], pods[0]["metadata"]["uid"],
-            statuses[0]["restartCount"])
+    identity = (pods[0]["metadata"]["name"], pods[0]["metadata"]["uid"],
+                statuses[0]["restartCount"])
+    return identity, listing["metadata"]["resourceVersion"]
 
 
-WATCH_TEMPLATE = ("jsonpath={.metadata.uid}|{.metadata.annotations.leasemarker}|"
-                  "{.status.conditions[?(@.type=='Ready')].status}{'\\n'}")
+def recorder_identity():
+    return recorder_list()[0]
 
 
 class RecorderWatch:
@@ -96,30 +102,51 @@ class RecorderWatch:
     Snapshots cannot show a second Pod that came and went between them, and
     such a Pod could have served a call that the counted log never saw. Nor
     can they show the recorder going unready and recovering, when the Service
-    had no endpoint and a call would have gone unrecorded. The watch prints
-    "<uid>|<marker>|<Ready status>" for every Pod event, starting with the
-    Pods that exist. started() and finished() tie it to the measurement: the first
-    waits for the initial listing, the second for a marker this run writes
-    onto the recorder Pod, which proves the watch had caught up.
+    had no endpoint and a call would have gone unrecorded.
+
+    The watch starts at the resource version of the one list that established
+    a single ready recorder Pod, so every later change is in it and nothing
+    earlier is. started() and finished() tie it to the measurement by writing
+    a marker onto the recorder Pod and waiting for the watch to report it,
+    which proves the watch was live and had caught up.
     """
 
-    def __init__(self):
+    def __init__(self, resource_version):
         # kubectl appends through its own handle; events() reads through
         # another. Sharing one would let a read's seek move kubectl's write
         # position and overwrite earlier events.
         self.directory = tempfile.TemporaryDirectory()
         self.path = os.path.join(self.directory.name, "events")
+        self.token = uuid.uuid4().hex
         with open(self.path, "ab") as sink:
             self.process = subprocess.Popen(
-                [*KUBECTL, "-n", "recorder", "get", "pods", "-l", "app=recorder", "--watch",
-                 "-o", WATCH_TEMPLATE],
+                [*KUBECTL, "get", "--raw",
+                 f"{RECORDER_PODS}&watch=1&resourceVersion={resource_version}"],
                 stdout=sink, stderr=subprocess.DEVNULL)
 
     def events(self):
-        """(uid, marker, ready) for each Pod event printed so far."""
+        """(uid, marker, ready) for each Pod event since the list. An event
+        that is not about one ready Pod, such as an error, has ready False."""
         with open(self.path, "rb") as source:
             lines = source.read().decode().split("\n")[:-1]  # drop a partial last line
-        return [(line.split("|") + ["", ""])[:3] for line in lines if line.strip()]
+        seen = []
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                event = json.loads(line)
+                if event["type"] == "BOOKMARK":
+                    continue
+                pod = event["object"]
+                ready = event["type"] != "DELETED" and any(
+                    c["type"] == "Ready" and c["status"] == "True"
+                    for c in pod["status"].get("conditions", []))
+                seen.append((pod["metadata"]["uid"],
+                             pod["metadata"].get("annotations", {}).get("leasemarker", ""),
+                             ready))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                seen.append(("", "", False))  # includes the API's ERROR events
+        return seen
 
     def wait_for(self, wanted, timeout=30):
         deadline = time.time() + timeout
@@ -131,28 +158,24 @@ class RecorderWatch:
             time.sleep(0.2)
         return False
 
-    def started(self, uid):
-        """True once the watch has listed the expected recorder Pod as ready.
-
-        That event is the baseline: the sandbox does not exist yet, so events
-        before it cannot affect the count and finished() ignores them.
-        """
-        is_ready = lambda seen, _marker, ready: seen == uid and ready == "True"
-        if not self.wait_for(is_ready):
-            return False
-        self.baseline = next(i for i, event in enumerate(self.events()) if is_ready(*event))
-        return True
-
-    def finished(self, pod, uid, marker):
-        """True if the watch ran to the end marker, saw no Pod but this one,
-        and never saw it unready."""
+    def mark(self, pod, uid, label):
+        """Write a marker onto the recorder Pod and wait for the watch to show it."""
+        marker = f"{label}-{self.token}"
         run(*KUBECTL, "-n", "recorder", "annotate", "pod", pod,
             f"leasemarker={marker}", "--overwrite")
-        caught_up = self.wait_for(lambda seen, mark, _ready: seen == uid and mark == marker)
-        events = self.events()[self.baseline:]
+        return self.wait_for(lambda seen, mark, _ready: seen == uid and mark == marker)
+
+    def started(self, pod, uid):
+        """True once the watch is live. No sandbox exists yet."""
+        return self.mark(pod, uid, "start")
+
+    def finished(self, pod, uid):
+        """True if the watch ran to the end marker and every event since the
+        list was about this one Pod, ready."""
+        caught_up = self.mark(pod, uid, "end")
+        events = self.events()
         self.stop()
-        return caught_up and all(seen == uid and ready == "True"
-                                 for seen, _marker, ready in events)
+        return caught_up and all(seen == uid and ready for seen, _marker, ready in events)
 
     def stop(self):
         if self.process.poll() is None:
@@ -206,17 +229,19 @@ def main():
     # Taken before the clock is read: the offset and the whole call history
     # are only valid for this one recorder container.
     run(*KUBECTL, "-n", "recorder", "rollout", "status", "deploy/recorder", "--timeout=120s")
-    watch = RecorderWatch()
+    # One list establishes the single ready recorder Pod; the watch starts at
+    # that list's resource version, so it misses nothing after it.
+    recorder, resource_version = recorder_list()
+    watch = RecorderWatch(resource_version)
     try:
-        lease(args, watch)
+        lease(args, watch, recorder)
     finally:
         watch.stop()
 
 
-def lease(args, watch):
-    recorder = recorder_identity()
+def lease(args, watch, recorder):
     # No sandbox exists yet, so nothing can be miscounted before this point.
-    if not watch.started(recorder[1]):
+    if not watch.started(recorder[0], recorder[1]):
         raise SystemExit("inconclusive: the recorder Pod watch did not start")
     offset, uncertainty = recorder_clock(recorder[0])
     started = time.time()
@@ -329,7 +354,7 @@ def measure(args, tag, started, offset, uncertainty, state):
     if recorder_identity() != state["recorder"] or seen[:before] != during:
         raise SystemExit("inconclusive: the recorder restarted or lost its log "
                          "during the run, so its call history is incomplete")
-    if not state["watch"].finished(state["recorder"][0], state["recorder"][1], tag):
+    if not state["watch"].finished(state["recorder"][0], state["recorder"][1]):
         raise SystemExit("inconclusive: another recorder Pod existed during the run, the "
                          "recorder was unready at some point, or the Pod watch did not "
                          "keep up, so some calls may not have been counted")
