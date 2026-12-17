@@ -13,6 +13,12 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 
+# Stop before any request if the key is not OpenShell's placeholder: a real
+# key here would mean credential isolation failed, and a trace made with it
+# would say nothing about the supervisor's substitution.
+if not os.environ.get("LITELLM_API_KEY", "").startswith("openshell:resolve:env:"):
+    raise SystemExit("LITELLM_API_KEY is not an OpenShell placeholder")
+
 print("OTEL endpoint from env:", os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"))
 provider = TracerProvider(resource=Resource.create({
     "service.name": "spike-worker",

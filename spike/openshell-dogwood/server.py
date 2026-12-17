@@ -98,10 +98,11 @@ def decide(config, operation):
                 if not chunk:
                     break
                 answer += chunk
-            answer = answer.decode().strip()
     except OSError:
         return "error"
-    return answer if answer in ("allow", "deny") else "error"
+    # Only the evaluator's complete line counts. "allow" cut short before its
+    # newline, or followed by anything else, is not a verdict.
+    return {b"allow\n": "allow", b"deny\n": "deny"}.get(answer, "error")
 
 
 def denial(code):

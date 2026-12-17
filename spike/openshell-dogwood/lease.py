@@ -309,7 +309,8 @@ def measure(args, tag, started, offset, uncertainty, state):
         if time.time() - started > 120:
             raise SystemExit("workload never reached the provider")
         time.sleep(1)
-    first = calls(tag, state["recorder"][0])[0]
+    initial = calls(tag, state["recorder"][0])
+    first = initial[0]
     owner = {}
     if args.mode == "pod":
         # The name is unique to this run, so the Pod under it is this run's.
@@ -323,7 +324,10 @@ def measure(args, tag, started, offset, uncertainty, state):
     time.sleep(args.lease)
     during = calls(tag, state["recorder"][0])
     before = len(during)
-    if recorder_identity() != state["recorder"] or not during:
+    # The first calls must still head the log: a rotated log keeps the Pod's
+    # identity but drops its oldest lines, and the lease count with them.
+    if (recorder_identity() != state["recorder"] or not during
+            or during[:len(initial)] != initial):
         raise SystemExit("inconclusive: the recorder restarted or lost its log "
                          "during the lease, so its call history is incomplete")
     # The workload calls twice a second. If it has gone quiet, a zero after
