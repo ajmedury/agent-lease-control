@@ -15,6 +15,7 @@ pod (delete the workload Pod out from under the sandbox).
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -96,16 +97,21 @@ class RecorderWatch:
     """
 
     def __init__(self):
-        self.log = tempfile.TemporaryFile()
-        self.process = subprocess.Popen(
-            [*KUBECTL, "-n", "recorder", "get", "pods", "-l", "app=recorder", "--watch",
-             "-o", WATCH_TEMPLATE],
-            stdout=self.log, stderr=subprocess.DEVNULL)
+        # kubectl appends through its own handle; events() reads through
+        # another. Sharing one would let a read's seek move kubectl's write
+        # position and overwrite earlier events.
+        self.directory = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.directory.name, "events")
+        with open(self.path, "ab") as sink:
+            self.process = subprocess.Popen(
+                [*KUBECTL, "-n", "recorder", "get", "pods", "-l", "app=recorder", "--watch",
+                 "-o", WATCH_TEMPLATE],
+                stdout=sink, stderr=subprocess.DEVNULL)
 
     def events(self):
         """(uid, marker) for each Pod event printed so far."""
-        self.log.seek(0)
-        lines = self.log.read().decode().split("\n")[:-1]  # drop a partial last line
+        with open(self.path, "rb") as source:
+            lines = source.read().decode().split("\n")[:-1]  # drop a partial last line
         return [(line.split(" ") + [""])[:2] for line in lines if line.strip()]
 
     def wait_for(self, wanted, timeout=30):
