@@ -227,7 +227,9 @@ class Service(mw_grpc.SupervisorMiddlewareServicer, mw_grpc.HttpHooksServicer):
                 values = json.loads(event.whole_body.data)["values"]
                 if not isinstance(values, list):
                     raise ValueError
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError, RecursionError):
+                # RecursionError: a small body can still nest deeper than the
+                # parser allows. It is a bad request, not a middleware fault.
                 yield finish("dogwood_invalid_body", denial("dogwood_invalid_body"))
                 return
             record["argument_count"] = len(values)

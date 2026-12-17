@@ -86,7 +86,12 @@ def recorder_list():
         raise SystemExit(f"inconclusive: expected one recorder Pod, found {len(pods)}")
     statuses = pods[0].get("status", {}).get("containerStatuses") or []
     terminating = pods[0]["metadata"].get("deletionTimestamp")
-    if terminating or len(statuses) != 1 or not statuses[0].get("ready"):
+    # The Pod's own Ready condition, as the watch checks it afterwards: a
+    # ready container is not enough while a readiness gate is pending.
+    pod_ready = any(c.get("type") == "Ready" and c.get("status") == "True"
+                    for c in pods[0].get("status", {}).get("conditions") or [])
+    if (terminating or not pod_ready or len(statuses) != 1
+            or not statuses[0].get("ready")):
         raise SystemExit("inconclusive: the recorder Pod is not ready, or is being deleted")
     identity = (pods[0]["metadata"]["name"], pods[0]["metadata"]["uid"],
                 statuses[0]["restartCount"])

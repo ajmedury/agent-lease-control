@@ -12,7 +12,7 @@ from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExportResult
 from opentelemetry.trace import Status, StatusCode
 
 # Stop before any request if the key is not OpenShell's placeholder: a real
@@ -28,7 +28,26 @@ provider = TracerProvider(resource=Resource.create({
     "service.name": "spike-worker",
     "openshell.sandbox.id": "spoofed-by-agent",
 }))
-provider.add_span_processor(SimpleSpanProcessor(OTLPSpanExporter()))
+
+
+class CheckedExporter(OTLPSpanExporter):
+    """Remembers whether every export succeeded. The span processor logs a
+    failed export and carries on, which would let this workload print a trace
+    ID for a span that was never sent."""
+    all_sent = True
+
+    def export(self, spans):
+        try:
+            result = super().export(spans)
+        except Exception:
+            CheckedExporter.all_sent = False
+            raise
+        if result is not SpanExportResult.SUCCESS:
+            CheckedExporter.all_sent = False
+        return result
+
+
+provider.add_span_processor(SimpleSpanProcessor(CheckedExporter()))
 trace.set_tracer_provider(provider)
 tracer = trace.get_tracer("spike")
 
@@ -61,7 +80,9 @@ with tracer.start_as_current_span("chat local-mock", record_exception=False,
         # Only what the reply reports: a missing count must not look like zero.
         for attribute, field in (("gen_ai.usage.input_tokens", "prompt_tokens"),
                                  ("gen_ai.usage.output_tokens", "completion_tokens")):
-            if type(usage.get(field)) is int:  # not bool
+            # Not bool, and within what an OTLP integer attribute can hold: a
+            # larger number would make the whole span fail to serialise.
+            if type(usage.get(field)) is int and 0 <= usage[field] < 2 ** 63:
                 span.set_attribute(attribute, usage[field])
         # The reply text is neither printed nor exported; only whether it is
         # the mock reply matters. Any other reply came from a different route
@@ -75,3 +96,5 @@ with tracer.start_as_current_span("chat local-mock", record_exception=False,
 provider.shutdown()
 if failure:
     raise SystemExit(failure)
+if not CheckedExporter.all_sent:
+    raise SystemExit("the span was not exported")
