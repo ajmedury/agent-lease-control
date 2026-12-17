@@ -38,6 +38,17 @@ data:
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
+            if self.path != "/v1/traces":
+                # A real OTLP/HTTP collector serves traces on this route only,
+                # so a relay pointed elsewhere must fail here as it would there.
+                print(json.dumps({"t": round(time.time(), 3), "path": self.path,
+                                  "refused": "not the OTLP traces route"}), flush=True)
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                return
             length = self.headers.get("Content-Length")
             encoded = self.headers.get("Transfer-Encoding") is not None
             if encoded or length is None or not length.isdigit():

@@ -383,6 +383,10 @@ def measure(args, tag, started, offset, uncertainty, state):
     # between the pre-revocation read and the revocation itself belong here.
     print(f"calls during lease: {len(seen) - len(after_issue)}")
     print(f"revocation command took {returned - issued:.2f}s")
+    # KNOWN LIMIT: there is no control workload. Calls also stop if the path
+    # to the recorder fails for another reason while revocation is in flight,
+    # for instance the Dogwood middleware going down, which the workload
+    # swallows as errors. A zero here shows that no call arrived, not why.
     print(f"calls after revocation was issued: {len(after_issue)}")
     print(f"calls after revocation returned: {len(after_return)}")
     if after_issue:
