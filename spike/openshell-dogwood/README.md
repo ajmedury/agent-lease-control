@@ -27,18 +27,18 @@ Everything here was run against OpenShell v0.1.13 (commit `507c41f`) on a single
 
 ## Rebuilding the environment
 
-These are the steps the spike followed, not a tested script. Use a dedicated kubeconfig and name the kube context explicitly.
+These are the steps the spike followed, not a tested script. Use a dedicated kubeconfig, and pass the kind context to every Helm and kubectl command so nothing here can land on another cluster. The commands below assume `ctx=kind-openshell-spike`.
 
 1. Create the cluster and install Calico 3.30.3:
    `kind create cluster --name openshell-spike --config kind.yaml`
 2. Install the Agent Sandbox controller from the `kubernetes-sigs/agent-sandbox` release manifest. OpenShell's Kubernetes setup guide names the supported version; the spike did not record which one it installed.
 3. Install the gateway:
-   `helm install openshell oci://quay.io/ai-openshell/charts/openshell --version 0.1.13 -n openshell --create-namespace -f openshell-values.yaml`
+   `helm --kube-context "$ctx" install openshell oci://quay.io/ai-openshell/charts/openshell --version 0.1.13 -n openshell --create-namespace -f openshell-values.yaml`
 4. Create a Secret named `openshell-client-tls` in `agent-runtime-sandboxes` holding only the gateway's `ca.crt`. Without it the supervisor Pod never starts.
 5. Build and load the middleware, then apply it:
    `docker build --build-context dogwood=../../dogwood-local -t dogwood-middleware:spike .`
    `kind load docker-image dogwood-middleware:spike --name openshell-spike`
-   `kubectl apply -f k8s.yaml`
+   `kubectl --context "$ctx" apply -f k8s.yaml`
 6. Build the Agent Runtime worker and mock broker images from their own repositories (not public), load them, and install the mock broker with Guardrail Proxy's OpenShell overlay.
 7. Port-forward `svc/openshell` and register the gateway with the CLI using the client certificate from the chart's Secret. The port-forward must be restarted after every `helm upgrade`.
 
@@ -55,16 +55,15 @@ openshell sandbox create --from agent-runtime-agent:local --policy /tmp/policy-a
 
 The trailing `3 4` are the value counts to send. With `broker.dw` capping `mean` at three values, expect a 200 for 3 and a 403 `dogwood_deny` for 4. With no counts the probe makes no calls.
 
-Stage 3, after `kubectl apply -f recorder.yaml`:
+Stage 3, after `kubectl --context "$ctx" apply -f recorder.yaml`:
 
 ```sh
-ctx=kind-openshell-spike
 python lease.py delete lease-a policies/lease-allow.yaml --context "$ctx" --lease 15
 python lease.py policy lease-b policies/lease-allow.yaml --context "$ctx" --deny-policy policies/lease-deny.yaml
 python lease.py pod    lease-c policies/lease-allow.yaml --context "$ctx"
 ```
 
-`--context` is required and is used for every kubectl call, including the Pod delete. Each run tags its recorder calls uniquely and deletes its sandbox when it finishes, so a name can be reused. The script reads the recorder Pod's clock first and reports the offset it used; a call is counted as after revocation whenever the uncertainty allows it.
+`--context` is required and is used for every kubectl call, including the Pod delete. Each run tags its recorder calls uniquely and deletes its sandbox when it finishes, so a name can be reused. The script reads the recorder Pod's clock first and reports the offset it used; a call is counted as after revocation whenever the uncertainty allows it. A run is reported as inconclusive, not as zero, if the workload had stopped calling before revocation or the recorder restarted during the run.
 
 Stage 4. `litellm.yaml` uses `imagePullPolicy: Never`, so load the image into the node first. The image is multi-architecture and `kind load docker-image` fails on it, so export one platform (use `linux/amd64` on an x86 host):
 
@@ -77,12 +76,12 @@ kind load image-archive /tmp/litellm.tar --name openshell-spike
 Then:
 
 ```sh
-kubectl create namespace litellm
-kubectl -n litellm create secret generic litellm-master-key --from-literal=key="sk-spike-$(openssl rand -hex 24)"
-kubectl apply -f litellm.yaml
+kubectl --context "$ctx" create namespace litellm
+kubectl --context "$ctx" -n litellm create secret generic litellm-master-key --from-literal=key="sk-spike-$(openssl rand -hex 24)"
+kubectl --context "$ctx" apply -f litellm.yaml
 openshell profile import -f litellm-profile.yaml
 # create provider "litellm" of type litellm-spike with LITELLM_API_KEY set from that Secret
-kubectl apply -f otlp-sink.yaml          # local sink, or use openshell-values-langfuse.yaml
+kubectl --context "$ctx" apply -f otlp-sink.yaml          # local sink, or use openshell-values-langfuse.yaml
 ```
 
 For Langfuse Cloud, create the `langfuse-otlp-headers` Secret in the gateway namespace yourself, from an interactive terminal, with one key `headers` holding `authorization=Basic <base64 of public:secret>`. Keep the keys out of shell history, values files and Git.

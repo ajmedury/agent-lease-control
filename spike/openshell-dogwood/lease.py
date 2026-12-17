@@ -23,6 +23,7 @@ GATEWAY = ["--gateway", "spike", "--workspace", "default"]
 NAMESPACE = "agent-runtime-sandboxes"
 PROVIDER = "http://recorder.recorder.svc.cluster.local:8080"
 PYTHON = "/usr/local/bin/python3.12"
+LIVE_WINDOW = 3.0  # seconds; the workload calls every 0.5 s
 RECORDER_ROUNDING = 0.0005  # recorder.yaml logs round(time.time(), 3)
 KUBECTL = ["kubectl"]  # main() appends the required --context
 WORKLOAD = r'''
@@ -59,6 +60,14 @@ def calls(tag):
         if entry.get("tag") == tag:
             seen.append(entry["t"])
     return seen
+
+
+def recorder_identity():
+    """UID and restart count of the recorder's Pods. calls() reads the current
+    container's log, so a restart or replacement loses earlier calls."""
+    return run(*KUBECTL, "-n", "recorder", "get", "pods", "-l", "app=recorder", "-o",
+               "jsonpath={range .items[*]}{.metadata.uid}:"
+               "{.status.containerStatuses[0].restartCount} {end}").stdout.strip()
 
 
 def recorder_clock():
@@ -149,7 +158,14 @@ def measure(args, tag, started, offset, uncertainty, state):
     print(f"first call {first - (started + offset):.1f}s after create was issued")
 
     time.sleep(args.lease)
-    before = len(calls(tag))
+    recorder = recorder_identity()
+    during = calls(tag)
+    before = len(during)
+    # The workload calls twice a second. If it has gone quiet, a zero after
+    # revocation would say nothing about revocation.
+    quiet = time.time() + offset - max(during)
+    if quiet > LIVE_WINDOW + uncertainty:
+        raise SystemExit(f"inconclusive: workload last called {quiet:.1f}s before revocation")
     issued = time.time()
     if args.mode == "delete":
         state["delete_attempted"] = True
@@ -165,6 +181,9 @@ def measure(args, tag, started, offset, uncertainty, state):
 
     time.sleep(20)
     seen = calls(tag)
+    if recorder_identity() != recorder or seen[:before] != during:
+        raise SystemExit("inconclusive: the recorder restarted or lost its log "
+                         "during the run, so its call history is incomplete")
     # Compare on the recorder's clock. Subtracting the uncertainty, and the
     # recorder's rounding of each timestamp to the millisecond, counts a call
     # as "after" whenever it might have been.
@@ -179,10 +198,15 @@ def measure(args, tag, started, offset, uncertainty, state):
     print(f"calls after revocation returned: {len(after_return)}")
     if after_issue:
         print(f"last call {max(after_issue) - (issued + offset):.2f}s after issue")
-    phase = run("openshell", "sandbox", "list", *GATEWAY, check=False).stdout
-    print("sandbox list:", [line for line in phase.splitlines() if args.name in line] or "gone")
-    pods = run(*KUBECTL, "-n", NAMESPACE, "get", "pods", "--no-headers", check=False).stdout
-    print("pods:", pods.strip() or "none")
+    # A failed query is "unknown", not "gone": empty output proves nothing then.
+    listed = run("openshell", "sandbox", "list", *GATEWAY, check=False)
+    if listed.returncode:
+        print("sandbox list: unknown (query failed)")
+    else:
+        print("sandbox list:",
+              [line for line in listed.stdout.splitlines() if args.name in line] or "gone")
+    pods = run(*KUBECTL, "-n", NAMESPACE, "get", "pods", "--no-headers", check=False)
+    print("pods:", "unknown (query failed)" if pods.returncode else pods.stdout.strip() or "none")
 
 
 if __name__ == "__main__":

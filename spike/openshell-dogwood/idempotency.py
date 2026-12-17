@@ -1,7 +1,8 @@
 """Spike check: CreateSandbox replay with a caller-chosen request_id.
 
 Sends the same request twice, then the same request_id with a different
-payload, and prints what the gateway does each time.
+payload, and prints what the gateway does each time. The sandbox it creates
+is left running; delete it by the printed name afterwards.
 """
 import sys
 import uuid
@@ -21,12 +22,15 @@ channel = grpc.secure_channel(
 )
 stub = api_grpc.OpenShellStub(channel)
 request_id = str(uuid.uuid4())
+# A fresh name per invocation, so a sandbox left by an earlier run cannot turn
+# the first create into a name conflict or be counted as this run's.
+name = "idem-" + request_id[:8]
 
 
 def request(seconds):
     return api.CreateSandboxRequest(
         workspace_scope=dm.WorkspaceSelector(workspace="default"),
-        name="idem-check",
+        name=name,
         request_id=request_id,
         spec=api.SandboxSpec(
             template=api.SandboxTemplate(image="agent-runtime-agent:local"),
@@ -42,7 +46,7 @@ for label, body in (("first", request(60)), ("identical retry", request(60)),
         print(label, "-> OK id", sandbox.metadata.id)
     except grpc.RpcError as error:
         print(label, "->", error.code().name, error.details()[:160])
-print("sandboxes named idem-check:",
-      sum(s.metadata.name == "idem-check" for s in stub.ListSandboxes(
+print(f"sandboxes named {name}:",
+      sum(s.metadata.name == name for s in stub.ListSandboxes(
           api.ListSandboxesRequest(workspace_scope=dm.WorkspaceSelector(workspace="default")),
           timeout=30).sandboxes))
