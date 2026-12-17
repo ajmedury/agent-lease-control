@@ -101,7 +101,7 @@ Also measured:
 What this establishes:
 
 - OpenShell has no sandbox expiry in its API (**Read**: the expiry fields are reserved). A lease is something we enforce by calling delete.
-- Delete is a tight revocation. Policy swap is not: the sandbox polls for policy, leaving a window of several seconds. Today our DynamoDB grant check denies immediately while Kubernetes cleanup follows.
+- Delete looked like a tight revocation: no call was counted after it was issued, in one run, across two clocks whose offset was not measured. That is an observation, not an established property, until the offset-aware harness has run end to end. Policy swap is not tight on any reading: the sandbox polls for policy, leaving a window of several seconds, far larger than any plausible clock offset. Today our DynamoDB grant check denies immediately while Kubernetes cleanup follows.
 - The passport replay test has no equivalent, because the worker holds nothing to replay.
 
 ## Stage 4: LiteLLM and Langfuse

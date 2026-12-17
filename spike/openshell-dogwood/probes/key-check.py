@@ -28,8 +28,9 @@ def chat(label, bearer):
             # The reply text is not printed either: it is response-controlled,
             # and this request carried the real key upstream.
             text = json.load(r)["choices"][0]["message"]["content"]
-            print("RESULT", label, r.status, "mock reply" if text == MOCK_REPLY else "other reply")
-            return r.status, ""
+            expected = text == MOCK_REPLY
+            print("RESULT", label, r.status, "mock reply" if expected else "other reply")
+            return r.status, "mock" if expected else "other"
     except HTTPError as e:
         # Only the status and error type are printed. On the placeholder call
         # the supervisor has swapped in the real key, and an error body could
@@ -48,8 +49,11 @@ def chat(label, bearer):
 # a made-up key must be refused. Anything else is a failed check.
 accepted = chat("placeholder from env", key)
 refused = chat("made-up key", "sk-not-a-real-key")
-if accepted[0] != 200:
-    raise SystemExit(f"placeholder call returned {accepted[0]}; expected 200")
+if accepted != (200, "mock"):
+    # A 200 with some other reply came from a different route or model, so it
+    # does not show the placeholder reaching the mock route.
+    raise SystemExit(f"placeholder call returned {accepted[0]} {accepted[1]}; "
+                     "expected 200 with the mock reply")
 # The refusal must come from LiteLLM and be about the key. OpenShell's own
 # denials are also 403s, but their body has no LiteLLM error type. LiteLLM
 # with no database cannot look up an unknown key and answers 400
