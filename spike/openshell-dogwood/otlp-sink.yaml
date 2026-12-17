@@ -12,7 +12,7 @@ metadata:
   namespace: otlp-sink
 data:
   sink.py: |
-    import json, math, time, zlib
+    import gzip, io, json, math, time, zlib
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from google.protobuf.json_format import MessageToDict, MessageToJson
     from google.rpc.status_pb2 import Status
@@ -38,24 +38,15 @@ data:
         return [[item.key, value(item.value)] for item in items]
 
     def gunzip(data):
-        """The decompressed bytes, None if the data is not valid gzip, or more
-        than MAX_EXPORT bytes as soon as the output passes that limit. A gzip
-        body may be several members one after another; all are decoded
-        against the one limit."""
-        out = b""
-        while True:
-            inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
-            try:
-                out += inflater.decompress(data, MAX_EXPORT + 1 - len(out))
-            except zlib.error:
-                return None
-            if len(out) > MAX_EXPORT:
-                return out
-            if not inflater.eof:
-                return None  # truncated
-            data = inflater.unused_data
-            if not data:
-                return out
+        """The decompressed bytes, or None if the data is not valid gzip. Stops
+        one byte past MAX_EXPORT, so the caller can tell the export is too
+        large without inflating all of it. The standard reader handles a body
+        of several gzip members in one pass."""
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as source:
+                return source.read(MAX_EXPORT + 1)
+        except (OSError, EOFError, zlib.error):
+            return None
 
     class Handler(BaseHTTPRequestHandler):
         def media(self):
