@@ -37,7 +37,7 @@ def call(tag):
     print("RESULT", tag, status, raw.decode(errors="replace")[:260], flush=True)
     try:
         body = json.loads(raw.decode("utf-8"))  # UTF-8 only; bytes would also accept UTF-16
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: nested too deeply to parse
         body = None
     return status, body if isinstance(body, dict) else {}
 

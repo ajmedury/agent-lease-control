@@ -40,7 +40,7 @@ for n, expected in checks:
     print("RESULT", n, "values ->", status, raw.decode(errors="replace")[:300])
     try:
         body = json.loads(raw.decode("utf-8"))  # UTF-8 only; bytes would also accept UTF-16
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: nested too deeply to parse
         body = None
     if not isinstance(body, dict):
         body = {}

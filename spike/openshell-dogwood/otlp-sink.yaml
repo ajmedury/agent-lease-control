@@ -12,7 +12,7 @@ metadata:
   namespace: otlp-sink
 data:
   sink.py: |
-    import json, math, time
+    import json, math, time, zlib
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from google.protobuf.json_format import MessageToDict, MessageToJson
     from google.rpc.status_pb2 import Status
@@ -83,6 +83,25 @@ data:
             if len(body) != int(length):
                 # A prefix can still parse, even as an empty request.
                 return self.refuse(400, INVALID_ARGUMENT, "body shorter than Content-Length")
+            # The body is decoded as its Content-Encoding says, as a collector
+            # would: gzip is the one OTLP exporters use. The size limit holds
+            # for the decompressed bytes too.
+            encoding = (self.headers.get("Content-Encoding") or "identity").strip().lower()
+            if encoding == "gzip":
+                try:
+                    inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                    body = inflater.decompress(body, MAX_EXPORT + 1)
+                    complete = inflater.eof and not inflater.unused_data
+                except zlib.error:
+                    return self.refuse(400, INVALID_ARGUMENT, "body is not valid gzip")
+                if len(body) > MAX_EXPORT:
+                    return self.refuse(413, RESOURCE_EXHAUSTED,
+                                       "export larger than the sink accepts")
+                if not complete:
+                    return self.refuse(400, INVALID_ARGUMENT, "body is not valid gzip")
+            elif encoding != "identity":
+                return self.refuse(415, INVALID_ARGUMENT,
+                                   "Content-Encoding must be gzip or identity")
             try:
                 request = ExportTraceServiceRequest.FromString(body)
             except Exception as error:

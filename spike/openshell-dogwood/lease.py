@@ -551,15 +551,25 @@ def measure(args, tag, started, clocks, state):
           f"({len(replaced_return)} of them by a replacement workload)")
     if after_issue or replacement:
         print(f"last call {max(after_issue + replacement) - (issued + offset):.2f}s after issue")
-    # A failed query is "unknown", not "gone": empty output proves nothing then.
+    # What is left, stated no more strongly than each query supports. The
+    # CLI's list is paged, so a name missing from its output is "not listed",
+    # not proof the sandbox is gone. The Pod is asked for by its exact name,
+    # where the API server's NotFound is a definite answer.
     listed = run("openshell", "sandbox", "list", *GATEWAY, check=False)
     if listed.returncode:
         print("sandbox list: unknown (query failed)")
     else:
         print("sandbox list:",
-              [line for line in listed.stdout.splitlines() if args.name in line] or "gone")
-    pods = run(*KUBECTL, "-n", NAMESPACE, "get", "pods", "--no-headers", check=False)
-    print("pods:", "unknown (query failed)" if pods.returncode else pods.stdout.strip() or "none")
+              [line for line in listed.stdout.splitlines() if args.name in line]
+              or "not listed (the list may be paged; this does not prove it is gone)")
+    pod = run(*KUBECTL, "-n", NAMESPACE, "get", "pod", f"default--{args.name}",
+              "-o", "jsonpath={.metadata.uid} {.status.phase}", check=False)
+    if pod.returncode == 0:
+        print("workload Pod: present,", pod.stdout.strip())
+    elif "NotFound" in pod.stderr:
+        print("workload Pod: gone (not found by name)")
+    else:
+        print("workload Pod: unknown (query failed)")
 
 
 if __name__ == "__main__":
