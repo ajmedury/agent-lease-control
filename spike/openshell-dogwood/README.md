@@ -107,11 +107,14 @@ The replay check, `idempotency.py`, needs OpenShell's gateway client stubs, whic
 ```sh
 git clone --filter=blob:none https://github.com/ai-openshell/openshell /tmp/openshell
 git -C /tmp/openshell checkout 507c41feb1b83f442d6c0691181c4423e0783e71
-docker run --rm -v /tmp/openshell/proto:/proto:ro -v "$PWD/idempotency.py":/work/idempotency.py:ro \
+docker run --rm --user "$(id -u):$(id -g)" \
+  -v /tmp/openshell/proto:/proto:ro -v "$PWD/idempotency.py":/work/idempotency.py:ro \
   -v "$certs":/certs:ro --entrypoint sh dogwood-middleware:spike -c \
   'mkdir /tmp/stubs && python -m grpc_tools.protoc -I/proto --python_out=/tmp/stubs --grpc_python_out=/tmp/stubs /proto/*.proto \
    && PYTHONPATH=/tmp/stubs python /work/idempotency.py host.docker.internal:18080 /certs'
 ```
+
+`--user` runs the client as you, so it can read an owner-only client key without loosening its permissions. `host.docker.internal` is how a container reaches the host's loopback port-forward on Docker Desktop and OrbStack. On native Linux Docker Engine that name does not exist and the port-forward listens on loopback only, so add `--network host` and use `localhost:18080` as the target; do not bind the port-forward to other interfaces.
 
 The stub generation and imports were checked in the spike image; the call to a gateway was last run during the spike itself. The script prints the name of the sandbox it creates and leaves it running, so delete it afterwards.
 
