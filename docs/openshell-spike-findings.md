@@ -87,10 +87,10 @@ Limits:
 
 The counts compare two clocks: revocation was timed on the machine running the script, and calls were stamped by the provider's Pod. Both ran on one host, but the offset between them was not measured in these runs, so a call within that offset of the revocation could be on the wrong side of the line. `lease.py` now measures the offset and counts conservatively; the runs below predate that.
 
-| Scenario | Calls after revocation was issued | Notes |
+| Scenario | Calls counted after revocation was issued (provisional) | Notes |
 | --- | --- | --- |
-| Lease expiry by deleting the sandbox | 0 | Delete took 2.9 s |
-| Revoke by swapping in a deny-all policy | 12 | 7.1 s to take effect; 0 after the command returned |
+| Lease expiry by deleting the sandbox | 0 | The delete command took 2.9 s |
+| Revoke by swapping in a deny-all policy | 12 | The policy command took 7.1 s to return; 0 calls counted after it returned. How long calls kept being accepted was not measured |
 | Workload Pod deleted under the sandbox | 0 | Sandbox went to `Error`; not restarted under the default restart policy |
 
 Also measured:
@@ -142,7 +142,7 @@ What stays ours regardless: assignments, retained results, scheduled Booking job
 ## Not settled
 
 1. **Kata.** Untested. OpenShell's docs do not show its in-guest Landlock and seccomp controls tested under a Kata `RuntimeClass` (**Read**).
-2. **Soft revocation.** If "deny now, keep the Pod" is required, policy swap is too slow on its own.
+2. **Soft revocation.** Whether a policy swap denies immediately is unverified. The one run suggests a delay of several seconds, which would make it too slow on its own for "deny now, keep the Pod", but that needs an offset-aware run to confirm.
 3. **Middleware authentication and stability.** Unauthenticated in the spike, and upstream says the contract will change.
 4. **Durable state.** Moving off DynamoDB gives up conditional writes with a pinned store identity and audit in the same transaction. Not examined.
 5. **Filesystem confinement.** Not proven under v0.1.13.
