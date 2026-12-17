@@ -30,13 +30,16 @@ NAMESPACE = "agent-runtime-sandboxes"
 PROVIDER = "http://recorder.recorder.svc.cluster.local:8080"
 PYTHON = "/usr/local/bin/python3.12"
 LIVE_WINDOW = 3.0  # seconds; the workload calls every 0.5 s
+CLOCK_STEP_TOLERANCE = 0.05  # seconds of wall-clock drift against the monotonic clock
 RECORDER_ROUNDING = 0.0005  # recorder.yaml logs round(time.time(), 3)
 RECORDER_PODS = "/api/v1/namespaces/recorder/pods?labelSelector=app%3Drecorder"
 KUBECTL = ["kubectl"]  # main() appends the required --context
 WORKLOAD = r'''
-import json, os, sys, time
+import json, os, sys, time, uuid
 from urllib.request import Request, urlopen
-tag = sys.argv[1]
+# The run's tag plus an ID made once per process: a restarted or replaced
+# workload shows up in the recorder's log as a second ID.
+tag = sys.argv[1] + "/" + uuid.uuid4().hex
 while True:
     body = json.dumps({"values": [1, 2, 3], "tag": tag}).encode()
     try:
@@ -56,16 +59,26 @@ def run(*cmd, check=True, timeout=180):
 
 
 def calls(tag, pod):
-    """Timestamps of the calls this run's workload made, from that Pod's log."""
+    """Timestamps of the calls this run's workload made, from that Pod's log.
+
+    Exits as inconclusive if more than one workload process made them: the
+    sandbox's Pod was then restarted or replaced, and a measurement must not
+    be pieced together from two workloads.
+    """
     logs = run(*KUBECTL, "-n", "recorder", "logs", f"pod/{pod}", "--tail=-1").stdout
-    seen = []
+    seen, processes = [], set()
     for line in logs.splitlines():
         try:
             entry = json.loads(line)
         except ValueError:
             continue
-        if entry.get("tag") == tag:
+        logged = entry.get("tag") if isinstance(entry, dict) else None
+        if isinstance(logged, str) and logged.startswith(tag + "/"):
             seen.append(entry["t"])
+            processes.add(logged)
+    if len(processes) > 1:
+        raise SystemExit("inconclusive: more than one workload process made this run's "
+                         "calls, so the sandbox's Pod was restarted or replaced")
     return seen
 
 
@@ -276,6 +289,7 @@ def lease(args, watch, recorder):
         raise SystemExit("inconclusive: the recorder's clock offset changed while it "
                          "was being measured")
     started = time.time()
+    monotonic_start = time.monotonic()
     # A fresh tag per run, so recorder lines from an earlier sandbox of the
     # same name cannot stand in for this one.
     tag = f"{args.name}-{uuid.uuid4().hex}"
@@ -293,7 +307,7 @@ def lease(args, watch, recorder):
               f"{tag}; otherwise leave it alone.", file=sys.stderr)
         raise
     state = {"delete_confirmed": False, "recorder": recorder,
-             "watch": watch}
+             "watch": watch, "monotonic_start": monotonic_start}
 
     def cleanup():
         """Free the sandbox name. Returns an error message, or None."""
@@ -333,21 +347,28 @@ def measure(args, tag, started, clocks, state):
     # The first non-empty read is kept as the baseline, not read again: it
     # holds the earliest calls this run ever saw.
     offset, uncertainty = clock_bound(clocks)
+    owner = {}
+    if args.mode == "pod":
+        # The name is unique to this run, so the Pod under it is this run's.
+        # Its UID is pinned before any call is accepted as the baseline, and
+        # the delete below carries it as a precondition. calls() separately
+        # refuses a log written by more than one workload process, so the
+        # calls counted and the Pod deleted belong to one workload.
+        while not owner.get("pod"):
+            if time.monotonic() - state["monotonic_start"] > 120:
+                raise SystemExit("inconclusive: could not identify this run's workload Pod")
+            found = run(*KUBECTL, "-n", NAMESPACE, "get", "pod", f"default--{args.name}",
+                        "-o", "jsonpath={.metadata.uid}", check=False)
+            owner["pod"] = found.stdout.strip() if found.returncode == 0 else ""
+            if not owner["pod"]:
+                time.sleep(1)
     initial = calls(tag, state["recorder"][0])
     while not initial:
-        if time.time() - started > 120:
+        if time.monotonic() - state["monotonic_start"] > 120:
             raise SystemExit("workload never reached the provider")
         time.sleep(1)
         initial = calls(tag, state["recorder"][0])
     first = initial[0]
-    owner = {}
-    if args.mode == "pod":
-        # The name is unique to this run, so the Pod under it is this run's.
-        # Pin its UID so a restarted Pod is not mistaken for the original.
-        owner["pod"] = run(*KUBECTL, "-n", NAMESPACE, "get", "pod", f"default--{args.name}",
-                           "-o", "jsonpath={.metadata.uid}").stdout.strip()
-        if not owner["pod"]:
-            raise SystemExit("inconclusive: could not identify this run's workload Pod")
     print(f"first call {first - (started + offset):.1f}s after create was issued")
 
     time.sleep(args.lease)
@@ -410,6 +431,14 @@ def measure(args, tag, started, clocks, state):
         raise SystemExit("inconclusive: the recorder's clock offset changed during the "
                          "run, so calls cannot be placed before or after revocation")
     offset, uncertainty = clock_bound(clocks)
+    # The offset check cannot see a step that moved this machine's clock and
+    # the recorder's together, as can happen when both run on one host. The
+    # wall clock is therefore also compared with the monotonic clock over the
+    # whole run; a step in between would misplace the revocation boundary.
+    stepped = (time.time() - started) - (time.monotonic() - state["monotonic_start"])
+    if abs(stepped) > CLOCK_STEP_TOLERANCE:
+        raise SystemExit(f"inconclusive: this machine's clock stepped by {stepped:+.3f}s "
+                         "during the run")
     # The liveness check above used the bound known then. The final bound can
     # be wider, so the check is repeated with it, as of the moment of issue.
     # It uses the latest call known to precede the issue: the last one read
