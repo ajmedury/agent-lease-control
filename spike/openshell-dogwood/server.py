@@ -48,10 +48,21 @@ def check_fields(config):
         return "source must be Dogwood policy text"
     limit = config.get("chat_max_tokens", 128)
     # bool is an int subclass; a YAML true must not pass as 1.
+    # The range is tested before int(): NaN and the infinities fail it, and
+    # int() would raise on them.
     if (isinstance(limit, bool) or not isinstance(limit, (int, float))
-            or limit != int(limit) or not 1 <= limit <= 512):
+            or not 1 <= limit <= 512 or limit != int(limit)):
         return "chat_max_tokens must be an integer from 1 to 512"
     return None
+
+
+def to_config(struct):
+    """The config as a dict, or None if it cannot be represented: the JSON
+    conversion refuses a Struct that carries NaN or an infinity."""
+    try:
+        return MessageToDict(struct)
+    except Exception:
+        return None
 
 
 def check_config(config):
@@ -136,7 +147,7 @@ class Service(mw_grpc.SupervisorMiddlewareServicer, mw_grpc.HttpHooksServicer):
         )
 
     def ValidateConfig(self, request, context):
-        error = check_config(MessageToDict(request.config))
+        error = check_config(to_config(request.config))
         return mw.ValidateConfigResponse(valid=error is None, reason=error or "")
 
     def EvaluateHttpRequestHook(self, request_iterator, context):
@@ -145,12 +156,12 @@ class Service(mw_grpc.SupervisorMiddlewareServicer, mw_grpc.HttpHooksServicer):
             yield denial("dogwood_protocol_error")
             return
         pre = first.preflight
-        config = MessageToDict(pre.config)
+        config = to_config(pre.config)  # None is refused by check_fields below
         target = pre.request.target
         record = {
             "sandbox_id": pre.context.sandbox_id,
             "request_id": pre.context.request_id,
-            "agent": config.get("agent"),
+            "agent": config.get("agent") if config else None,
             "method": target.method,
             "path": target.path,
         }
