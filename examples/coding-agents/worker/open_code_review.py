@@ -1,6 +1,6 @@
 """Run Open Code Review on REVIEW_BASE..REVIEW_HEAD and print findings the worker understands.
 
-Arguments are passed on to `ocr review`, for example `--max-tokens-budget 400000`.
+Arguments are passed on to `ocr review`, for example `--max-tokens-budget 700000`.
 Low-severity comments become advice. The rest are sent back to the agent.
 """
 
@@ -16,6 +16,9 @@ def findings(report):
     """Return the comments of a complete review. A partial one must not count as an approval."""
     manifest = report.get("manifest") or {}
     coverage = manifest.get("coverage") or {}
+    # An over-budget review skips work but still calls itself complete.
+    if (report.get("summary") or {}).get("budget_exceeded"):
+        raise ValueError("Incomplete review: it ran out of its token budget")
     if report.get("status") != "complete" or manifest.get("terminal_state") != "complete" or coverage.get("failed"):
         failed = ", ".join(str(item.get("path")) for item in coverage.get("failed") or [])
         raise ValueError(f"Incomplete review: {failed or report.get('message') or report.get('status')}")

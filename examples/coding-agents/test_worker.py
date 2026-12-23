@@ -80,7 +80,8 @@ class OpenCodeReviewTest(unittest.TestCase):
 
     def test_refuses_a_partial_review(self):
         failed = {"terminal_state": "complete", "coverage": {"failed": [{"path": "b.py"}]}}
-        for changes in ({"manifest": failed}, {"status": "partial"}, {"manifest": None}):
+        for changes in ({"manifest": failed}, {"status": "partial"}, {"manifest": None},
+                        {"summary": {"budget_exceeded": True}}):
             with self.assertRaises(ValueError):
                 open_code_review.findings(self.report(**changes))
 
