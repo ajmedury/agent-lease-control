@@ -21,4 +21,10 @@ namespace Broker {
         resource: Model,
         context: { argumentCount: Long, modelAlias: String, maxTokens: Long }
     };
+
+    action "code" appliesTo {
+        principal: Agent,
+        resource: Model,
+        context: { argumentCount: Long, provider: String }
+    };
 }

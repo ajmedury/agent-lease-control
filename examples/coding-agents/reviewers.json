@@ -1,0 +1,3 @@
+[
+  {"name": "open-code-review", "command": "python3 /app/open_code_review.py --max-tokens-budget 700000"}
+]

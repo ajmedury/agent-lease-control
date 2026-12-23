@@ -1,0 +1,7 @@
+permit(
+    principal,
+    action == Broker::Action::"code",
+    resource == Broker::Model::"model-6.1"
+) when {
+    context.provider == "synthetic"
+};

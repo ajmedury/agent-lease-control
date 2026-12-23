@@ -2,7 +2,7 @@
 
 **Agent Lease Control manages time-limited access for agents running in Kubernetes.** One deployment can manage multiple agents. Each agent takes an assignment and can use the tools authorized for its run while its lease is active.
 
-Consider a customer who schedules a booking handoff. The customer needs to find it again after a service restart. Another customer should have no access to it. Later, when an agent takes an assignment and calls a provider, the provider request should go through only while that agent has permission. The two examples in this repository let you see these guarantees separately.
+Consider a customer who schedules a booking handoff. The customer needs to find it again after a service restart. Another customer should have no access to it. Later, when an agent takes an assignment and calls a provider, the provider request should go through only while that agent has permission. The first two examples in this repository let you see these guarantees separately. A third puts real coding agents under them.
 
 ## How the lease manager works
 
@@ -37,6 +37,10 @@ Consider a customer who schedules a booking handoff. The customer needs to find 
 **What to look for:** Customer A sees exactly one handoff with the same ID before and after the gateway and controller restart. Customer B gets HTTP 404 for that ID. The command exits with status 0 and ends with `Demo PASS · Cleanup PASS`.
 
 To exercise failure cleanup, run `BOOKING_DEMO_FAIL=1 ./examples/booking-bot/run.sh`. This deliberately fails after publishing the handoff. Expect exit status 1 and `Demo FAIL · Cleanup PASS`.
+
+## Run Claude Code and Codex under leases
+
+**Choose this example to give real coding agents a task.** Each agent works in its own leased Pod, answers an Open Code Review pass, and hands you a local branch. A scripted model lets you try it without an account. Follow the [coding agents guide](examples/coding-agents/README.md).
 
 ## Run a worker through Guardrail Proxy
 

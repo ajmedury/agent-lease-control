@@ -699,6 +699,7 @@ impl Service {
             json!({"name":"identity","projected":{"sources":[{"serviceAccountToken":{
             "path":"token","audience":c.exchange_audience,"expirationSeconds":600}}]}}),
         ];
+        mount_workspace(&profile, &mut container, &mut volumes)?;
         if crate::renewal::managed(&row) {
             crate::renewal::mount(
                 &row,
@@ -850,6 +851,21 @@ impl Service {
     }
 }
 
+/// Give a worker Pod-local scratch space when its profile asks for it. The root
+/// filesystem stays read-only, and a replacement Pod starts with an empty one.
+fn mount_workspace(profile: &Value, container: &mut Value, volumes: &mut Vec<Value>) -> Result<()> {
+    let Some(workspace) = profile.get("workspace") else {
+        return Ok(());
+    };
+    let size = workspace["sizeLimit"].as_str().ok_or(Failure::INVALID)?;
+    volumes.push(json!({"name":"workspace","emptyDir":{"sizeLimit":size}}));
+    container["volumeMounts"]
+        .as_array_mut()
+        .ok_or(Failure::UNAVAILABLE)?
+        .push(json!({"name":"workspace","mountPath":"/workspace"}));
+    Ok(())
+}
+
 fn owned<K: kube::Resource>(object: &K, row: &Reservation) -> bool {
     row.intent_uid.is_some()
         && object.owner_references().iter().any(|owner| {
@@ -859,4 +875,31 @@ fn owned<K: kube::Resource>(object: &K, row: &Reservation) -> bool {
                 && owner.name == row.intent_name()
                 && owner.controller == Some(true)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_is_mounted_only_when_the_profile_declares_one() {
+        let original = json!({"volumeMounts":[{"name":"identity"}]});
+        let mut container = original.clone();
+        let mut volumes = Vec::new();
+        mount_workspace(&json!({"port":8080}), &mut container, &mut volumes).unwrap();
+        assert_eq!((&container, volumes.len()), (&original, 0));
+
+        let profile = json!({"workspace":{"sizeLimit":"2Gi"}});
+        mount_workspace(&profile, &mut container, &mut volumes).unwrap();
+        assert_eq!(
+            volumes,
+            [json!({"name":"workspace","emptyDir":{"sizeLimit":"2Gi"}})]
+        );
+        assert_eq!(
+            container["volumeMounts"][1],
+            json!({"name":"workspace","mountPath":"/workspace"})
+        );
+        // An unbounded volume could fill the node.
+        assert!(mount_workspace(&json!({"workspace":{}}), &mut container, &mut volumes).is_err());
+    }
 }

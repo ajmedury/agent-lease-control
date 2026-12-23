@@ -80,6 +80,14 @@ spec:
                           type: string
                           pattern: '^[1-9][0-9]{0,5}(Mi|Gi)$'
                     requests: *resources
+                workspace:
+                  description: Writable Pod-local storage mounted at /workspace. It is lost when the Pod is replaced.
+                  type: object
+                  required: [sizeLimit]
+                  properties:
+                    sizeLimit:
+                      type: string
+                      pattern: '^[1-9][0-9]{0,5}(Mi|Gi)$'
                 port:
                   type: integer
                   minimum: 1024
