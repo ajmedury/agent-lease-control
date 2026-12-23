@@ -1,0 +1,15 @@
+**
+!dogwood-local/
+!dogwood-local/Cargo.toml
+!dogwood-local/Cargo.lock
+!dogwood-local/*.cedarschema
+!dogwood-local/*.dw
+!dogwood-local/src/
+!dogwood-local/src/**
+!examples/
+!examples/runtime-proxy/
+!examples/runtime-proxy/proxy/
+!examples/runtime-proxy/proxy/*.py
+!examples/coding-agents/
+!examples/coding-agents/proxy/
+!examples/coding-agents/proxy/*

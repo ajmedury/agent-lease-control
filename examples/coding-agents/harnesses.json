@@ -1,0 +1,45 @@
+{
+  "claude-code": {
+    "install": "npm install --global @anthropic-ai/claude-code@2.1.357",
+    "provider": "anthropic",
+    "models": ["claude-opus-5-6", "claude-sonnet-5-6"],
+    "command": ["claude", "--print", "--output-format", "json", "--model", "{model}", "--dangerously-skip-permissions", "--session-id", "{session}"],
+    "resume": ["claude", "--print", "--output-format", "json", "--model", "{model}", "--dangerously-skip-permissions", "--resume", "{session}"],
+    "report": "claude-json",
+    "env": {
+      "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+      "ANTHROPIC_DEFAULT_HAIKU_MODEL": "{model}"
+    },
+    "api_key": {
+      "env": {"ANTHROPIC_BASE_URL": "{relay}/model/anthropic", "ANTHROPIC_AUTH_TOKEN": "held-by-the-proxy"}
+    },
+    "subscription": {
+      "hosts": ["api.anthropic.com"],
+      "credential_env": "CLAUDE_CODE_OAUTH_TOKEN",
+      "env": {"HTTPS_PROXY": "{relay}"}
+    }
+  },
+  "codex": {
+    "install": "npm install --global @openai/codex@0.180.0",
+    "provider": "openai",
+    "models": ["gpt-6.1-sol", "gpt-6.2-sol"],
+    "command": ["codex", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "--model", "{model}", "-"],
+    "resume": ["codex", "exec", "resume", "--last", "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "--model", "{model}", "-"],
+    "report": "codex-jsonl",
+    "env": {},
+    "api_key": {
+      "env": {"LEASE_PLACEHOLDER_KEY": "held-by-the-proxy"},
+      "files": {
+        ".codex/config.toml": "model_provider = \"lease\"\n\n[analytics]\nenabled = false\n\n[model_providers.lease]\nname = \"lease\"\nbase_url = \"{relay}/model/openai/v1\"\nenv_key = \"LEASE_PLACEHOLDER_KEY\"\nwire_api = \"responses\"\n"
+      }
+    },
+    "subscription": {
+      "hosts": ["chatgpt.com", "auth.openai.com"],
+      "credential_file": ".codex/auth.json",
+      "env": {"HTTPS_PROXY": "{relay}"},
+      "files": {
+        ".codex/config.toml": "cli_auth_credentials_store = \"file\"\n\n[analytics]\nenabled = false\n"
+      }
+    }
+  }
+}

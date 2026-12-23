@@ -80,6 +80,18 @@ impl Profile {
                     .request_context_field("maxTokens", Value::Int(max_tokens))
                     .build()
             }
+            Operation::Code {
+                argument_count,
+                provider,
+                model,
+            } if argument_count >= 1 && dns_label(&provider) && model_id(&model) => {
+                Event::builder("Broker::Action::code", "request")
+                    .principal_for("Broker::Agent", &request.principal)
+                    .resource_for("Broker::Model", &model)
+                    .request_context_field("argumentCount", Value::Int(argument_count))
+                    .request_context_field("provider", Value::String(provider))
+                    .build()
+            }
             Operation::WebSearch {
                 argument_count,
                 query_id,
@@ -115,6 +127,15 @@ fn dns_label(value: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
+/// Provider model names carry dots and slashes that a DNS label does not allow.
+fn model_id(value: &str) -> bool {
+    value.len() <= 128
+        && value.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-._:/".contains(&byte))
+}
+
 fn catalog_query_id(value: &str) -> bool {
     value.len() <= 63
         && value.starts_with(|c: char| c.is_ascii_lowercase())
@@ -145,6 +166,12 @@ enum Operation {
         argument_count: i64,
         model_alias: String,
         max_tokens: i64,
+    },
+    /// One model request from a coding agent. The argument count is its number of messages.
+    Code {
+        argument_count: i64,
+        provider: String,
+        model: String,
     },
 }
 
@@ -255,6 +282,24 @@ mod tests {
             profile.decide(request("acme/a", "provider/model", 128)),
             Err(())
         );
+    }
+
+    #[test]
+    fn code_checks_the_provider_and_model() {
+        let profile = Profile::new().unwrap();
+        let request = |provider: &str, model: &str| DecisionRequest {
+            source: include_str!("../code.dw").to_owned(),
+            principal: "acme/task-1".to_owned(),
+            operation: Operation::Code {
+                argument_count: 40,
+                provider: provider.to_owned(),
+                model: model.to_owned(),
+            },
+        };
+        assert_eq!(profile.decide(request("synthetic", "model-6.1")), Ok(true));
+        assert_eq!(profile.decide(request("other", "model-6.1")), Ok(false));
+        assert_eq!(profile.decide(request("synthetic", "model-6.2")), Ok(false));
+        assert_eq!(profile.decide(request("synthetic", "model\"6")), Err(()));
     }
 
     #[test]
